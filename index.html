@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>参加費・収支シミュレーター｜TSUKINO LAB</title>
+<title>参加費・収支シミュレーター｜EVENT FINANCE｜TSUKINO LAB</title>
 <meta name="claude:search" content="イベントの予算を入れて、赤字にならないかを見るツール。回ごとに予算を作り、最低参加費・損益分岐点・人数と収支のグラフを見て、つまみで調整を試し、前の回や実際の出費と比べ、提案書を作れる。下の4つのタブで切りかえる、紺と白のスマホ向けアプリ。">
 <meta name="description" content="参加費と人数から、赤字にならないかがすぐわかる無料ツール。損益分岐点・人数と収支のグラフ・提案書づくりまで。">
 
@@ -52,7 +52,7 @@ const CONFIG = {
   },
 
   // 内訳の帯の色（紺〜青〜藤のなかま。上から順に使います）
-  breakdownColors: ['#14213D', '#2F6FD0', '#3E8E89', '#9C8BD1', '#D9A441', '#7FA7E0', '#C96F6F', '#6BAA9B', '#5B7DB1', '#B9A6E0', '#8E9AAF', '#E2B98F'],
+  breakdownColors: ['#194C50', '#367C7B', '#C6AD83', '#6FA8A0', '#293A3B', '#A8915F', '#9DBFB8', '#4F8F8A', '#D9C8A6', '#7C9A96', '#2E6466', '#B7CFC9'],
 
   // ---- 何も入っていない状態 ----
   defaults: {
@@ -124,38 +124,49 @@ const CONFIG = {
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@500;700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-512.png">
+<meta name="theme-color" content="#194C50">
 
 <style>
 /* =====================================================================
-   見た目：「白と紺」
-   ・白地に紺。ボタン・大事な数字・選んでいるタブは紺
-   ・意味のある色だけ足す：黒字は青、赤字は赤、内訳は見分けやすい落ち着いた色
+   見た目：TSUKINO LAB「EVENT FINANCE」シリーズ（会計ブックと共通）
+   ・Deep Teal #194C50（見出し・大事な面）／Refined Teal #367C7B（ボタン・黒字・グラフ）
+   ・Warm Ivory #FAFAF6（背景）／Mist Mint #E6EFEC（入力欄・補助の面）
+   ・Champagne #C6AD83（大事な数字のアクセント。少しだけ）／Charcoal #293A3B（文字）
+   ・赤字は赤。色だけでなく ▼・点線・斜線・「赤字」の文字でも分かるように
    ・ふだんは明るい表示。暗い表示は、右上の月のボタンを押したときだけ
-   ・赤字のところは、色だけでなく ▼・点線・斜線・「赤字」の文字でも分かるように
    ===================================================================== */
 :root{
   color-scheme:light;
-  --bg:#F6F8FB; --card:#FFFFFF; --ink:#14213D; --soft:#55607A; --line:#E3E8F0; --tint:#EEF3FA;
-  --pri:#14213D; --pri-ink:#FFFFFF; --hero:#FFFFFF; --hero-ink:#14213D; --hero-soft:#55607A;
-  --plus:#1E5AB4; --plus-t:#E7F0FC; --minus:#C0392F; --minus-t:#FCEDEB;
-  --focus:#2F6FD0; --shadow:0 1px 3px rgba(20,33,61,.06);
-  --num:'Manrope','Zen Kaku Gothic New',sans-serif;
+  --bg:#FAFAF6; --card:#FFFFFF; --ink:#293A3B; --soft:#5C6B6B; --line:#E2E8E4; --tint:#E6EFEC; --field:#F3F7F5;
+  --deep:#194C50; --gold:#C6AD83; --gold-t:#F4EEE3;
+  --pri:#367C7B; --pri-ink:#FFFFFF; --hero:#FFFFFF; --hero-ink:#293A3B; --hero-soft:#5C6B6B;
+  --plus:#367C7B; --plus-t:#E6EFEC; --minus:#B5473A; --minus-t:#F8EAE7;
+  --focus:#367C7B; --shadow:0 1px 3px rgba(25,76,80,.07);
+  --num:'Inter','Noto Sans JP',sans-serif;
+  --serif:'Cormorant Garamond','Times New Roman',serif;
   --r:18px;
 }
 :root[data-theme=dark]{
   color-scheme:dark;
-  --bg:#0F1424; --card:#171D31; --ink:#E8ECF4; --soft:#A3ACC0; --line:#2A3149; --tint:#20283F;
-  --pri:#8DB8F0; --pri-ink:#0F1424; --hero:#1E2742; --hero-ink:#FFFFFF; --hero-soft:#A9B4CC;
-  --plus:#8DB8F0; --plus-t:rgba(141,184,240,.12); --minus:#F0A3B8; --minus-t:rgba(240,163,184,.12);
-  --focus:#8DB8F0; --shadow:none;
+  --bg:#0E1B1C; --card:#152728; --ink:#E7EEEC; --soft:#A2B3B1; --line:#25393A; --tint:#1D3435; --field:#1A2E2F;
+  --deep:#9FCFC8; --gold:#D6C29E; --gold-t:rgba(214,194,158,.12);
+  --pri:#6FB5AE; --pri-ink:#0E1B1C; --hero:#152728; --hero-ink:#E7EEEC; --hero-soft:#A2B3B1;
+  --plus:#7CC4BC; --plus-t:rgba(124,196,188,.12); --minus:#F0A79B; --minus-t:rgba(240,167,155,.12);
+  --focus:#7CC4BC; --shadow:none;
 }
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 'Zen Kaku Gothic New',system-ui,sans-serif;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 'Noto Sans JP',system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3,p{margin:0}
 button,input,select{font:inherit;color:inherit}
 .num{font-family:var(--num);font-variant-numeric:tabular-nums}
+.pl,.num,[class*=num]{font-feature-settings:'tnum' 1}
+.card h2,.ev-card h3{color:var(--deep)}
+input[type=text],select{background:var(--field)!important}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:8px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
@@ -212,22 +223,22 @@ button,input,select{font:inherit;color:inherit}
 
 /* いちばん大事な答え */
 .hero{background:var(--hero);color:var(--hero-ink);border-radius:22px;padding:22px 20px 18px;animation:rise .5s ease both}
-.hero{border:1.5px solid var(--pri);box-shadow:var(--shadow)}
+.hero{border:1.5px solid var(--deep);box-shadow:var(--shadow)}
 .hero .lab{font-size:15px;font-weight:700;color:var(--hero-soft)}
-.hero .big{color:var(--ink);font-family:var(--num);font-weight:800;font-size:clamp(46px,15vw,64px);line-height:1.05;letter-spacing:-.02em;margin:4px 0}
-.hero .big small{font-family:'Zen Kaku Gothic New',sans-serif;font-size:20px;font-weight:700;margin-left:4px;letter-spacing:0}
+.hero .big{color:var(--deep);font-family:var(--num);font-weight:800;font-size:clamp(46px,15vw,64px);line-height:1.05;letter-spacing:-.02em;margin:4px 0}
+.hero .big small{font-family:'Noto Sans JP',sans-serif;font-size:20px;font-weight:700;margin-left:4px;letter-spacing:0}
 .hero .note{font-size:14px;color:var(--hero-soft)}
 .hero .foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid rgba(20,33,61,.12);font-size:15px}
 .hero .foot .pl{font-size:20px}
 
-.hero.empty-state .big{font-size:24px;color:var(--ink);font-family:'Zen Kaku Gothic New',sans-serif}
+.hero.empty-state .big{font-size:24px;color:var(--ink);font-family:'Noto Sans JP',sans-serif}
 .hero .start{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}
 
 
 
 /* 損益分岐点 */
-.be-num{font-family:var(--num);font-weight:800;font-size:40px;line-height:1.1;color:var(--ink)}
-.be-num small{font-family:'Zen Kaku Gothic New',sans-serif;font-size:14px;font-weight:500;color:var(--soft);margin-left:6px}
+.be-num{font-family:var(--num);font-weight:800;font-size:40px;line-height:1.1;color:var(--deep)}
+.be-num small{font-family:'Noto Sans JP',sans-serif;font-size:14px;font-weight:500;color:var(--soft);margin-left:6px}
 .track{position:relative;height:38px;margin:10px 0 2px}
 .track .bar{position:absolute;top:13px;height:12px;border-radius:0}
 .track .bar.neg{left:0;background:var(--minus-t);border-radius:999px 0 0 999px;background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--minus) 35%,transparent) 5px 6px)}
@@ -242,7 +253,7 @@ button,input,select{font:inherit;color:inherit}
 .fig{position:relative;height:250px;margin:4px -4px 6px}
 .fig svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .fig text{font-family:var(--num);font-size:11px;fill:var(--soft)}
-.fig .lbl{font-family:'Zen Kaku Gothic New',sans-serif;font-size:11px;font-weight:700;fill:var(--ink)}
+.fig .lbl{font-family:'Noto Sans JP',sans-serif;font-size:11px;font-weight:700;fill:var(--ink)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--soft);margin-bottom:12px}
 .legend i{display:inline-block;width:18px;height:0;border-top:3px solid var(--plus);vertical-align:middle;margin-right:4px}
 .legend i.m{border-top:3px dashed var(--minus)}
@@ -372,6 +383,14 @@ body.printing{background:#FFFFFF}
 
 /* ---- v4：イベントの一覧・タブ・いつも見える数字 ---- */
 [hidden]{display:none!important}
+.app-icon{width:52px;height:52px;border-radius:14px;flex:none;box-shadow:0 2px 8px rgba(25,76,80,.18)}
+#v-list .top{justify-content:flex-start}#v-list .top .brand{flex:1}
+.brand .logo{font-family:var(--serif);font-weight:700;font-size:28px;letter-spacing:.04em;color:var(--deep);line-height:1.05;margin:2px 0 2px}
+.brand .ptag{font-family:var(--num);font-size:11px;font-weight:700;letter-spacing:.18em;color:var(--pri);border:1px solid var(--pri);border-radius:999px;padding:1px 8px;vertical-align:2px;margin-left:4px}
+.hero .big::after{content:"";display:block;width:56px;height:3px;border-radius:2px;background:var(--gold);margin-top:8px}
+.kpis div:first-child b{color:var(--deep)}
+.tabbar button[aria-selected=true]{color:var(--deep)}
+.verdict.ok .vnum{color:var(--deep)}
 .wrap{padding-bottom:110px}
 .view{display:none}
 .view.on{display:flex;flex-direction:column;gap:14px}
@@ -448,7 +467,8 @@ body.printing{background:#FFFFFF}
   <!-- ================= イベントの一覧（入口） ================= -->
   <section class="view" id="v-list" aria-labelledby="listTitle">
     <header class="top">
-      <div class="brand"><small>TSUKINO LAB</small><b id="listTitle">参加費・収支シミュレーター</b>
+      <img class="app-icon" src="icons/icon-192.png" alt="" width="52" height="52" onerror="this.remove()">
+      <div class="brand"><small>TSUKINO LAB</small><span class="logo">EVENT FINANCE</span><b id="listTitle">参加費・収支シミュレーター <span class="ptag">PLAN</span></b>
         <button type="button" class="save-chip" data-save-chip data-s="local"><span class="dot" aria-hidden="true"></span><span data-save-text>この端末に保存</span></button></div>
       <div class="top-tools">
         <button type="button" class="icon-btn" data-theme-btn aria-label="明るい表示と暗い表示を切りかえる"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
