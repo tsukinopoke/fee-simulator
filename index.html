@@ -1,0 +1,1928 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参加費・収支シミュレーター｜TSUKINO LAB</title>
+<meta name="claude:search" content="イベントの予算を入れて、赤字にならないかを見るツール。回ごとに予算を作り、最低参加費・損益分岐点・人数と収支のグラフを見て、つまみで調整を試し、前の回や実際の出費と比べ、提案書を作れる。下の4つのタブで切りかえる、紺と白のスマホ向けアプリ。">
+<meta name="description" content="参加費と人数から、赤字にならないかがすぐわかる無料ツール。損益分岐点・人数と収支のグラフ・提案書づくりまで。">
+
+<script>
+/* =====================================================================
+   設定（ここを直すと、初期値や動きを変えられます）
+   ===================================================================== */
+const CONFIG = {
+  // この端末に保存するときの名前（ほかのツールと混ざらないように）。前の版と同じ名前なので、前のデータもそのまま読めます
+  storageKey: 'tsukinolab-fee-simulator-v1',
+
+  // Googleドライブに保存するときの設定
+  // ・googleClientId が空なら、ログインのボタンは出ません（この端末だけに保存）
+  // ・Google Cloud で「OAuth クライアントID（ウェブアプリ）」を作り、公開するURLを「承認済みのJavaScript生成元」に入れてください
+  googleClientId: '',
+  driveFileName: 'fee-simulator.json',
+
+  // 最低参加費を何円単位で切り上げるか
+  roundUnit: 100,
+  // 参加費ごとの表で、何円きざみで並べるか
+  tableStep: 500,
+  // 保存して比べられる案の数
+  maxPlans: 3,
+  // 「何人集まれば赤字にならないか」を探す上限人数
+  maxPeopleSearch: 5000,
+
+  // 費目の一覧（会計ブックの「費目カテゴリ」と同じにしておくこと）
+  categories: ['会場費', '機材レンタル', '景品', '備品', '印刷', '交通費', '配信', 'その他'],
+  // 決済手数料・予備費を予算に入れるときの費目
+  feeCategory: 'その他',
+
+  // 損益分岐点と予想の差（余裕）の言い方。予想人数に対する割合で決めます
+  marginWords: [
+    { upTo: 0.10, word: '余裕 少なめ' },
+    { upTo: 0.25, word: '余裕 ふつう' },
+    { upTo: Infinity, word: '余裕 たっぷり' },
+  ],
+
+  // 会計ブックの「購入品リスト」CSVを読み込むときの見出し名（左から順に探します）
+  csvColumns: {
+    categoryFix: ['集計用の費目'],
+    category: ['費目', '用途'],
+    amount: ['金額'],
+    status: ['ステータス', '精算ステータス'],
+    needCheckWord: '要確認',
+  },
+
+  // 内訳の帯の色（紺〜青〜藤のなかま。上から順に使います）
+  breakdownColors: ['#14213D', '#2F6FD0', '#3E8E89', '#9C8BD1', '#D9A441', '#7FA7E0', '#C96F6F', '#6BAA9B', '#5B7DB1', '#B9A6E0', '#8E9AAF', '#E2B98F'],
+
+  // ---- 何も入っていない状態 ----
+  defaults: {
+    eventName: '',
+    budgetCap: 0,                // 全体の上限（決めたい人だけ。0なら使わない）
+    safeMargin: 0,               // 「予想から何人減っても大丈夫なら安心か」（0なら、予想の人数の割合で自動に判断）
+    fixed: [
+      { name: '会場費', cat: '会場費', amount: 0 },
+      { name: '機材レンタル', cat: '機材レンタル', amount: 0 },
+      { name: '景品', cat: '景品', amount: 0 },
+      { name: '備品', cat: '備品', amount: 0 },
+      { name: '印刷', cat: '印刷', amount: 0 },
+      { name: '交通費', cat: '交通費', amount: 0 },
+      { name: '配信', cat: '配信', amount: 0 },
+      { name: 'その他', cat: 'その他', amount: 0 }
+    ],
+    perPerson: [ { name: '', cat: '備品', amount: 0 } ],
+    feeRate: 0,
+    price: 0,
+    visitors: { count: 0, price: 0 },
+    incomes: [ { name: '協賛・スポンサー', amount: 0 }, { name: 'その他の収入', amount: 0 } ],
+    people: { low: 0, mid: 0, high: 0 },
+    capacity: 0,
+    absentRate: 10,
+    reserveRate: 10,
+    absentPays: false,
+    budgetEventId: '',
+    budgetWithReserve: true
+  },
+
+  // ---- 「サンプルで試す」で入る値 ----
+  sample: {
+    eventName: 'サンプル：春のゲーム大会',
+    budgetCap: 140000,
+    fixed: [
+      { name: '会場費', cat: '会場費', amount: 40000 },
+      { name: '機材レンタル', cat: '機材レンタル', amount: 15000 },
+      { name: '景品', cat: '景品', amount: 20000, subs: [ { name: '優勝賞品', amount: 12000 }, { name: '2・3位賞品', amount: 8000 } ] },
+      { name: '備品', cat: '備品', amount: 5000, subs: [ { name: 'ペン・テープ', amount: 1500 }, { name: '名札ケース', amount: 3500 } ] },
+      { name: 'ポスター・案内', cat: '印刷', amount: 6000 },
+      { name: '交通費', cat: '交通費', amount: 16000 },
+      { name: '配信', cat: '配信', amount: 0 },
+      { name: 'その他', cat: 'その他', amount: 3000 }
+    ],
+    perPerson: [
+      { name: '参加賞', cat: '景品', amount: 150 },
+      { name: '名札・パンフレット', cat: '印刷', amount: 80 }
+    ],
+    feeRate: 3.6,
+    price: 2500,
+    visitors: { count: 5, price: 500 },
+    incomes: [ { name: '協賛・スポンサー', amount: 10000 }, { name: 'その他の収入', amount: 0 } ],
+    people: { low: 40, mid: 60, high: 80 },
+    capacity: 70,
+    absentRate: 10,
+    reserveRate: 10,
+    absentPays: false,
+    budgetEventId: 'EV-0001',
+    budgetWithReserve: true
+  },
+  // 「サンプルで試す」で一緒に入る、前の回（終わった回の例）
+  samplePast: {
+    name: 'サンプル：春のゲーム大会 第3回',
+    actual: { people: 58, attended: 52, income: 142500, cost: 136300,
+      byCat: { '会場費': 40000, '機材レンタル': 14000, '景品': 24800, '備品': 6900, '印刷': 9500, '交通費': 15200, 'その他': 25900 } }
+  }
+};
+</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+
+<style>
+/* =====================================================================
+   見た目：「白と紺」
+   ・白地に紺。ボタン・大事な数字・選んでいるタブは紺
+   ・意味のある色だけ足す：黒字は青、赤字は赤、内訳は見分けやすい落ち着いた色
+   ・ふだんは明るい表示。暗い表示は、右上の月のボタンを押したときだけ
+   ・赤字のところは、色だけでなく ▼・点線・斜線・「赤字」の文字でも分かるように
+   ===================================================================== */
+:root{
+  color-scheme:light;
+  --bg:#F6F8FB; --card:#FFFFFF; --ink:#14213D; --soft:#55607A; --line:#E3E8F0; --tint:#EEF3FA;
+  --pri:#14213D; --pri-ink:#FFFFFF; --hero:#FFFFFF; --hero-ink:#14213D; --hero-soft:#55607A;
+  --plus:#1E5AB4; --plus-t:#E7F0FC; --minus:#C0392F; --minus-t:#FCEDEB;
+  --focus:#2F6FD0; --shadow:0 1px 3px rgba(20,33,61,.06);
+  --num:'Manrope','Zen Kaku Gothic New',sans-serif;
+  --r:18px;
+}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#0F1424; --card:#171D31; --ink:#E8ECF4; --soft:#A3ACC0; --line:#2A3149; --tint:#20283F;
+  --pri:#8DB8F0; --pri-ink:#0F1424; --hero:#1E2742; --hero-ink:#FFFFFF; --hero-soft:#A9B4CC;
+  --plus:#8DB8F0; --plus-t:rgba(141,184,240,.12); --minus:#F0A3B8; --minus-t:rgba(240,163,184,.12);
+  --focus:#8DB8F0; --shadow:none;
+}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 'Zen Kaku Gothic New',system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}
+button,input,select{font:inherit;color:inherit}
+.num{font-family:var(--num);font-variant-numeric:tabular-nums}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:8px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* 骨組み */
+.wrap{max-width:720px;margin:0 auto;padding:16px 14px 120px;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:var(--shadow);animation:rise .5s ease both}
+.card h2{font-size:18px;font-weight:700;line-height:1.4}
+.sub{font-size:14px;color:var(--soft)}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ボタン */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;white-space:nowrap;border-radius:12px;border:1px solid var(--line);background:var(--card);font-weight:700;font-size:14px;cursor:pointer;text-decoration:none;color:var(--ink)}
+.btn:hover{border-color:var(--soft)}
+.btn-pri{background:var(--pri);color:var(--pri-ink);border-color:var(--pri)}
+.btn-pri:hover{opacity:.92}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-row{display:flex;flex-wrap:wrap;gap:8px}
+.btn-row > *{flex:1 1 140px}
+.icon-btn{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);display:inline-grid;place-items:center;cursor:pointer;flex:none}
+.link-btn{background:none;border:0;padding:0 4px;min-height:44px;color:var(--plus);font-weight:700;font-size:14px;cursor:pointer}
+
+/* 状態の小さなラベル（色だけで伝えない） */
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;border-radius:999px;padding:2px 10px;white-space:nowrap;border:1px solid currentColor}
+.chip.plus{color:var(--plus);background:var(--plus-t)}
+.chip.minus{color:var(--minus);background:var(--minus-t)}
+.chip.even{color:var(--soft);background:var(--tint)}
+.pl{font-family:var(--num);font-weight:800;white-space:nowrap}
+.pl.plus{color:var(--plus)}.pl.minus{color:var(--minus)}
+.msg{font-size:13px;color:var(--soft);margin-top:8px;min-height:0}
+.msg:empty{display:none}.msg.err{color:var(--minus)}
+.empty{font-size:14px;color:var(--soft);padding:8px 0}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+</style>
+<style>
+/* 上のバー */
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.brand{display:flex;flex-direction:column;line-height:1.3}
+.brand small{font-size:11px;color:var(--soft);letter-spacing:.04em}
+.brand b{font-size:17px;line-height:1.35}
+.brand .save-chip{align-self:flex-start;margin-top:4px}
+.top-tools{display:flex;gap:6px;align-items:center}
+.save-chip{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 10px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.save-chip .dot{width:8px;height:8px;border-radius:50%;background:var(--soft)}
+.save-chip[data-s=ok] .dot{background:var(--plus)}
+.save-chip[data-s=err] .dot{background:var(--minus)}
+
+/* 何を決めたい？ */
+.modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px}
+.modes button{min-height:46px;border:0;border-radius:11px;background:transparent;font-size:14px;font-weight:500;cursor:pointer;line-height:1.3;padding:4px}
+.modes button[aria-pressed=true]{background:var(--pri);color:var(--pri-ink);font-weight:700}
+.modes-label{font-size:13px;color:var(--soft);margin-bottom:6px}
+
+/* いちばん大事な答え */
+.hero{background:var(--hero);color:var(--hero-ink);border-radius:22px;padding:22px 20px 18px;animation:rise .5s ease both}
+.hero{border:1.5px solid var(--pri);box-shadow:var(--shadow)}
+.hero .lab{font-size:15px;font-weight:700;color:var(--hero-soft)}
+.hero .big{color:var(--ink);font-family:var(--num);font-weight:800;font-size:clamp(46px,15vw,64px);line-height:1.05;letter-spacing:-.02em;margin:4px 0}
+.hero .big small{font-family:'Zen Kaku Gothic New',sans-serif;font-size:20px;font-weight:700;margin-left:4px;letter-spacing:0}
+.hero .note{font-size:14px;color:var(--hero-soft)}
+.hero .foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid rgba(20,33,61,.12);font-size:15px}
+.hero .foot .pl{font-size:20px}
+
+.hero.empty-state .big{font-size:24px;color:var(--ink);font-family:'Zen Kaku Gothic New',sans-serif}
+.hero .start{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}
+
+
+
+/* 損益分岐点 */
+.be-num{font-family:var(--num);font-weight:800;font-size:40px;line-height:1.1;color:var(--ink)}
+.be-num small{font-family:'Zen Kaku Gothic New',sans-serif;font-size:14px;font-weight:500;color:var(--soft);margin-left:6px}
+.track{position:relative;height:38px;margin:10px 0 2px}
+.track .bar{position:absolute;top:13px;height:12px;border-radius:0}
+.track .bar.neg{left:0;background:var(--minus-t);border-radius:999px 0 0 999px;background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--minus) 35%,transparent) 5px 6px)}
+.track .bar.pos{right:0;background:var(--plus-t);border-radius:0 999px 999px 0}
+.track .mark{position:absolute;top:4px;width:2px;height:30px;background:var(--ink)}
+.track .me{position:absolute;top:10px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--pri);border:3px solid var(--card)}
+.track-labels{display:flex;justify-content:space-between;gap:6px;font-size:12px;color:var(--soft);flex-wrap:wrap}
+.track-labels b{color:var(--ink);font-family:var(--num)}
+.be-text{font-size:15px;margin-top:8px}
+
+/* グラフ */
+.fig{position:relative;height:250px;margin:4px -4px 6px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig text{font-family:var(--num);font-size:11px;fill:var(--soft)}
+.fig .lbl{font-family:'Zen Kaku Gothic New',sans-serif;font-size:11px;font-weight:700;fill:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--soft);margin-bottom:12px}
+.legend i{display:inline-block;width:18px;height:0;border-top:3px solid var(--plus);vertical-align:middle;margin-right:4px}
+.legend i.m{border-top:3px dashed var(--minus)}
+.play-result{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.play-result div{background:var(--bg);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column}
+.play-result span{font-size:12px;color:var(--soft)}
+.play-result b{font-family:var(--num);font-size:22px;font-weight:800}
+.slider{display:flex;flex-direction:column;margin-bottom:6px}
+.slider .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.slider label{font-size:15px;font-weight:700}
+.slider output{font-family:var(--num);font-weight:800;font-size:18px}
+.slider output small{font-size:12px;color:var(--soft);font-weight:500;margin-left:4px}
+.slider input{width:100%;height:36px;accent-color:var(--pri);margin:0}
+.slider .ends{display:flex;justify-content:space-between;font-size:11px;color:var(--soft)}
+.changed{font-size:12px;color:var(--plus);font-weight:700}
+
+/* 効く数字 */
+.sens{display:flex;flex-direction:column}
+.sens div{padding:10px 0;border-top:1px solid var(--line)}
+.sens .r{display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.sens .r b{font-family:var(--num);white-space:nowrap}
+.sens .g{height:6px;border-radius:999px;background:var(--tint);margin-top:6px}
+.sens .g i{display:block;height:6px;border-radius:999px;background:var(--pri);transition:width .4s}
+
+/* 表 */
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
+th:first-child,td:first-child{text-align:left}
+thead th{font-size:12px;color:var(--soft);font-weight:500;border-bottom:1px solid var(--ink)}
+tbody th{font-weight:700}
+td .chip{margin-left:6px}
+tr.sel{background:var(--tint)}
+.compare td,.compare th{white-space:nowrap}
+.compare thead th{white-space:normal;min-width:5em}
+.compare th .chip{display:block;width:max-content;margin:4px 0 0}
+@media (max-width:600px){td .chip{display:none}.compare td,.compare th{padding:8px 6px;font-size:13px}}
+
+/* 比べる */
+.cmp-pick{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+select,input[type=text],input[type=date]{min-height:44px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:0 12px;font-size:16px;width:100%}
+select:focus,input:focus{border-color:var(--focus);outline:none}
+.mini-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label,.field .lab{font-size:13px;font-weight:700}
+.field small{font-size:12px;color:var(--soft)}
+.money{position:relative}
+.money input{padding-right:2.4em;text-align:right;font-family:var(--num)}
+.money .u{position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--soft);pointer-events:none}
+
+/* 入れた内容（ふだんは閉じる） */
+.acc{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.acc + .acc{margin-top:-1px}
+.acc summary{list-style:none;display:flex;align-items:center;gap:12px;min-height:62px;padding:12px 16px;cursor:pointer}
+.acc summary::-webkit-details-marker{display:none}
+.acc summary .t{flex:1;display:flex;flex-direction:column;line-height:1.4}
+.acc summary .t b{font-size:15px}
+.acc summary .t span{font-size:12px;color:var(--soft)}
+.acc summary .v{font-family:var(--num);font-weight:800;font-size:15px;white-space:nowrap}
+.acc summary .chev{transition:transform .2s;color:var(--soft)}
+.acc[open] summary .chev{transform:rotate(90deg)}
+.acc .in{padding:4px 16px 16px;border-top:1px solid var(--line)}
+.group{display:flex;flex-direction:column;gap:0}
+.group .gl{font-size:13px;color:var(--soft);margin:2px 0 6px}
+.rows{display:flex;flex-direction:column}
+.item{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 44px;grid-template-areas:"n n d" "c a d";gap:6px 8px;padding:10px 0;border-bottom:1px dashed var(--line)}
+.item.no-cat{grid-template-areas:"n a d"}
+.item > [data-f=name]{grid-area:n}.item > .cat{grid-area:c}.item > .money{grid-area:a}.item > .icon-btn{grid-area:d;align-self:center}
+.foot-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.foot-row .sum{font-size:14px;color:var(--soft)}
+.foot-row .sum b{color:var(--ink);font-family:var(--num);margin-left:4px}
+.choice{display:flex;flex-direction:column;gap:6px}
+.choice label{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;font-size:14px;cursor:pointer}
+.choice input,.check input{width:20px;height:20px;accent-color:var(--pri);flex:none}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;cursor:pointer}
+.warn{font-size:13px;color:var(--minus)}
+.warn:empty{display:none}
+
+/* 内訳の帯 */
+.band{display:flex;height:14px;border-radius:999px;overflow:hidden;gap:2px;margin:6px 0 10px}
+.band span{display:block;height:100%}
+.legend-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.legend-list li{display:grid;grid-template-columns:12px minmax(0,1fr) auto 3em;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.legend-list i{width:12px;height:12px;border-radius:3px}
+.legend-list .a{font-family:var(--num);font-weight:700;text-align:right;white-space:nowrap}
+.legend-list .p{font-family:var(--num);font-size:12px;color:var(--soft);text-align:right}
+
+/* 下のバー */
+.dock{position:fixed;left:50%;transform:translateX(-50%);bottom:max(12px,env(safe-area-inset-bottom));width:min(700px,calc(100% - 20px));display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px;background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:20px;box-shadow:0 8px 28px rgba(15,20,36,.16);z-index:20}
+.dock .btn{min-height:48px;border-radius:14px}
+
+/* ダイアログ */
+dialog{border:1px solid var(--line);border-radius:20px;background:var(--card);color:var(--ink);padding:22px 18px;width:min(520px,calc(100vw - 24px))}
+dialog::backdrop{background:rgba(10,14,28,.55)}
+dialog h2{font-size:20px;margin-bottom:12px}
+.steps{list-style:none;margin:0 0 16px;padding:0;display:flex;flex-direction:column;gap:10px;counter-reset:s}
+.steps li{display:grid;grid-template-columns:30px 1fr;gap:10px;counter-increment:s;font-size:14px}
+.steps li::before{content:counter(s);width:30px;height:30px;border-radius:50%;background:var(--pri);color:var(--pri-ink);display:grid;place-items:center;font-weight:700;font-family:var(--num)}
+.steps b{display:block}
+.steps span{color:var(--soft)}
+
+/* 提案書（印刷用） */
+#printView{display:none}
+body.printing .wrap,body.printing .dock{display:none}
+body.printing #printView{display:block}
+.pv{max-width:820px;margin:0 auto;padding:24px 20px 60px;background:#FFFFFF;color:#17213A;--ink:#17213A;--soft:#5B6478;--line:#E3E6EC;--tint:#EDF0F6;--plus:#2557A6;--plus-t:#E6EEF9;--minus:#B3364A;--minus-t:#F8E8EB;--pri:#17213A;--pri-ink:#FFFFFF;--card:#FFFFFF;--bg:#F5F6F8}
+body.printing{background:#FFFFFF}
+.pv-actions{display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap}
+.pv-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;border-bottom:2px solid #17213A;padding-bottom:12px;margin-bottom:16px;flex-wrap:wrap}
+.pv-head h1{font-size:26px;line-height:1.25}
+.pv-head small{font-size:12px;color:#5B6478}
+.pv-kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:18px}
+.pv-kpi div{background:#F5F6F8;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column}
+.pv-kpi div:first-child{background:#17213A;color:#FFFFFF}
+.pv-kpi span{font-size:11px;opacity:.75}
+.pv-kpi b{font-family:var(--num);font-size:19px}
+.pv h2{font-size:15px;margin:18px 0 6px}
+.pv .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.pv .fig{height:230px}
+.pv p.note{font-size:11px;color:#5B6478;margin-top:14px;border-top:1px solid #E3E6EC;padding-top:8px}
+@media (max-width:600px){.pv-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}.pv .two{grid-template-columns:1fr}}
+@media print{
+  @page{size:A4;margin:12mm}
+  .pv-actions{display:none}
+  .pv{padding:0;max-width:none}
+  .card,.hero{animation:none}
+}
+
+/* ---- v4：イベントの一覧・タブ・いつも見える数字 ---- */
+[hidden]{display:none!important}
+.wrap{padding-bottom:110px}
+.view{display:none}
+.view.on{display:flex;flex-direction:column;gap:14px}
+.bar-top{position:sticky;top:0;z-index:15;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);margin:-16px -14px 0;padding:10px 14px 10px;border-bottom:1px solid var(--line)}
+.bar-top .row1{display:flex;align-items:center;gap:8px}
+.bar-top .ev{flex:1;display:flex;flex-direction:column;line-height:1.3}
+.bar-top .ev small{font-size:11px;color:var(--soft)}
+.bar-top .ev b{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.kpis div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:5px 8px;display:flex;flex-direction:column;line-height:1.3}
+.kpis span{font-size:11px;color:var(--soft)}
+.kpis b{font-family:var(--num);font-size:17px;white-space:nowrap}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:color-mix(in srgb,var(--card) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:4px 4px max(4px,env(safe-area-inset-bottom))}
+.tabbar button{border:0;background:transparent;min-height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;line-height:1.25;color:var(--soft);border-radius:12px;cursor:pointer;padding:4px 2px;text-align:center}
+.tabbar button[aria-selected=true]{color:var(--ink);font-weight:700;background:var(--tint)}
+.tabbar svg{width:22px;height:22px}
+.tab-lead{display:none}
+.verdict{border-radius:20px;padding:18px 20px;display:flex;gap:14px;align-items:flex-start;border:1px solid var(--line);background:var(--card);animation:rise .4s ease both}
+.verdict .ic{flex:none;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:22px;font-weight:800;color:#FFFFFF;background:var(--soft)}
+.verdict.ok{background:var(--plus-t);border-color:color-mix(in srgb,var(--plus) 30%,transparent)}.verdict.ok .ic{background:var(--plus)}
+.verdict.ng{background:var(--minus-t);border-color:color-mix(in srgb,var(--minus) 30%,transparent)}.verdict.ng .ic{background:var(--minus)}
+.verdict b{display:block;font-size:20px;line-height:1.35}
+.verdict p{margin-top:4px;font-size:15px}
+.verdict .vnum{display:block;font-family:var(--num);font-size:30px;font-weight:800;line-height:1.2;margin-top:2px}
+.verdict.ok .vnum{color:var(--plus)}.verdict.ng .vnum{color:var(--minus)}
+.scen div > span:first-child{font-size:15px}
+.scen .pl{font-size:18px}
+.fix-list b{font-size:15px}
+.mini-mp{color:var(--hero-soft)}.mini-mp b{color:var(--hero-ink)}
+.ev-list{display:flex;flex-direction:column;gap:10px}
+.ev-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;display:flex;flex-direction:column;gap:8px;animation:rise .4s ease both}
+.ev-card .t{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.ev-card h3{font-size:16px;line-height:1.4}
+.ev-card .meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--soft)}
+.ev-card .meta b{color:var(--ink);font-family:var(--num)}
+.start-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.start-grid button{min-height:84px;flex-direction:column;align-items:flex-start;justify-content:center;text-align:left;white-space:normal;padding:12px}
+.start-grid button small{font-weight:500;font-size:12px;color:var(--soft)}
+.start-grid button.btn-pri small{color:inherit;opacity:.8}
+.cap-bar{height:12px;border-radius:999px;background:var(--tint);overflow:hidden;margin:8px 0 4px}
+.cap-bar i{display:block;height:100%;background:var(--pri);border-radius:999px;transition:width .4s}
+.cap-bar.over i{background:var(--minus)}
+.subs{grid-column:1 / -1;background:var(--bg);border-radius:12px;padding:6px 10px 10px;margin-top:2px}
+.subs .sub-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 40px;gap:6px;padding:6px 0;align-items:center}
+.subs .sub-row input{min-height:40px}
+.subs .icon-btn{width:40px;height:40px}
+.cat{position:relative}.cat input{padding-top:10px}
+.cat-tag{position:absolute;left:10px;top:-8px;font-size:11px;padding:0 5px;background:var(--card);color:var(--soft);border-radius:4px;pointer-events:none;z-index:1}
+.go-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.go-btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;min-height:38px;padding:0 14px;font-size:13px;font-weight:700;cursor:pointer}
+.go-btn:hover{border-color:var(--soft)}
+@keyframes flash{0%{box-shadow:0 0 0 0 rgba(47,111,208,.0)}20%{box-shadow:0 0 0 4px rgba(47,111,208,.35)}100%{box-shadow:0 0 0 0 rgba(47,111,208,0)}}
+.flash{animation:flash 1.6s ease}
+.sub-toggle{grid-column:1 / -1;justify-self:start;background:none;border:0;color:var(--plus);font-weight:700;font-size:13px;min-height:36px;padding:0;cursor:pointer}
+.item .money input[readonly]{background:var(--tint);color:var(--soft)}
+.scen{display:flex;flex-direction:column}
+.scen div{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.scen small{display:block;font-size:12px;color:var(--soft)}
+.mini-mp{display:flex;gap:6px 14px;flex-wrap:wrap;margin-top:10px;font-size:14px}
+.mini-mp b{font-family:var(--num)}
+.fix-list{display:flex;flex-direction:column}
+.fix-list div{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;align-items:center}
+.fix-list b{font-family:var(--num);white-space:nowrap}
+.hint{font-size:13px;color:var(--soft);background:var(--tint);border-radius:12px;padding:10px 12px}
+.seg2{display:flex;gap:6px;flex-wrap:wrap}
+.seg2 label{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;font-size:14px;cursor:pointer;flex:1 1 150px}
+.seg2 input{accent-color:var(--pri);width:18px;height:18px}
+</style>
+</head>
+<body>
+
+<div class="wrap" id="app">
+
+  <!-- ================= イベントの一覧（入口） ================= -->
+  <section class="view" id="v-list" aria-labelledby="listTitle">
+    <header class="top">
+      <div class="brand"><small>TSUKINO LAB</small><b id="listTitle">参加費・収支シミュレーター</b>
+        <button type="button" class="save-chip" data-save-chip data-s="local"><span class="dot" aria-hidden="true"></span><span data-save-text>この端末に保存</span></button></div>
+      <div class="top-tools">
+        <button type="button" class="icon-btn" data-theme-btn aria-label="明るい表示と暗い表示を切りかえる"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+        <button type="button" class="icon-btn" data-help aria-label="使い方を見る"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><path d="M12 17.5h.01"/></svg></button>
+      </div>
+    </header>
+    <p class="tab-lead" style="margin:0">イベントごとに予算を作って、赤字にならないかを見ます。</p>
+    <button type="button" class="btn btn-pri" id="newEventBtn" style="min-height:52px">＋ 新しいイベントを作る</button>
+    <div class="ev-list" id="evList"></div>
+    <section class="card" aria-labelledby="dataTitle">
+      <div class="head"><div><h2 id="dataTitle">保存と引き継ぎ</h2><p class="sub" id="dataSub">入れた内容は、この端末に自動で保存されます</p></div></div>
+      <div class="btn-row" id="googleRow"></div>
+      <div class="btn-row" style="margin-top:8px">
+        <button type="button" class="btn" id="exportJson">ファイルに書き出す</button>
+        <label class="btn" for="jsonInput" style="cursor:pointer">ファイルを読み込む</label>
+        <button type="button" class="btn" id="resetAll">すべて消す</button>
+      </div>
+      <input type="file" id="jsonInput" accept=".json,application/json" class="sr-only">
+      <p class="msg" id="dataMsg" role="status"></p>
+    </section>
+    <p class="sub" style="text-align:center;padding:8px 0">入れた数字から計算した目安です。税金や法律のことは扱いません。<br>入れた内容は、Googleに保存するとき以外はどこにも送られません。</p>
+  </section>
+
+  <!-- ================= イベントの中 ================= -->
+  <div class="bar-top" id="barTop" hidden>
+    <div class="row1">
+      <button type="button" class="icon-btn" id="backBtn" aria-label="イベントの一覧にもどる"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <div class="ev"><small>イベント</small><b id="evName">—</b></div>
+      <button type="button" class="save-chip" data-save-chip data-s="local"><span class="dot" aria-hidden="true"></span><span data-save-text>この端末に保存</span></button>
+    </div>
+    <div class="kpis" aria-live="polite">
+      <div><span>最低参加費</span><b id="k1">—</b></div>
+      <div><span>予想の収支</span><b id="k2">—</b></div>
+      <div><span>黒字になる人数</span><b id="k3">—</b></div>
+    </div>
+  </div>
+
+  <!-- ① 予算を作る -->
+  <section class="view" id="v-budget" aria-labelledby="t-budget">
+    <h2 class="sr-only" id="t-budget">予算を作る</h2>
+    <p class="tab-lead">お金と人数を入れるところ。入れると、上の3つの数字がすぐ変わります。</p>
+    <details class="acc" id="copyAcc">
+      <summary><span class="t"><b>前のイベントからコピー</b><span>前のイベントの予算や、実際にかかったお金を写す</span></span><svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
+      <div class="in" id="copyBox"></div>
+    </details>
+    <form id="inputs" onsubmit="return false" novalidate style="display:flex;flex-direction:column;gap:14px">
+      <section class="card">
+        <div class="head"><h2>1　参加費とイベント</h2></div>
+        <div class="field"><label for="eventName">イベント名</label><input type="text" id="eventName" data-bind="eventName" data-kind="text" autocomplete="off" placeholder="例：春のゲーム大会 第4回"></div>
+        <div class="field" style="margin-top:10px"><label for="price">参加費（1人あたり）</label><div class="money"><input type="text" id="price" data-bind="price" inputmode="numeric" autocomplete="off" placeholder="0"><span class="u">円</span></div><small>未定なら空でOK</small></div>
+      </section>
+      <section class="card" id="fixedCard" tabindex="-1">
+        <div class="head"><div><h2>2　かかるお金</h2><p class="sub">会場費・景品など、人数に関係なくかかるお金。項目名も費目も自由に入れられます</p></div></div>
+        <div class="rows" id="rows-fixed"></div>
+        <div class="foot-row"><button type="button" class="btn" data-add="fixed">項目を足す</button><span class="sum">合計<b id="sum-fixed">0円</b></span></div>
+      </section>
+      <section class="card">
+        <div class="head"><div><h2>3　人数で増えるお金</h2><p class="sub">来た人1人ごとにかかる（参加賞・飲み物など）</p></div></div>
+        <div class="rows" id="rows-perPerson"></div>
+        <div class="foot-row"><button type="button" class="btn" data-add="perPerson">項目を足す</button><span class="sum">1人あたり<b id="sum-per">0円</b></span></div>
+        <div class="field" style="margin-top:14px"><label for="feeRate">決済手数料</label><div class="money"><input type="text" id="feeRate" data-bind="feeRate" data-kind="pct" inputmode="decimal" autocomplete="off" placeholder="0"><span class="u">%</span></div><small>現金だけなら0</small></div>
+      </section>
+      <section class="card">
+        <div class="head"><div><h2>4　参加費以外に入るお金</h2><p class="sub">見学料・協賛など</p></div></div>
+        <div class="mini-grid">
+          <div class="field"><label for="vCount">見学の人数</label><div class="money"><input type="text" id="vCount" data-bind="visitors.count" inputmode="numeric" placeholder="0"><span class="u">人</span></div></div>
+          <div class="field"><label for="vPrice">見学料（1人）</label><div class="money"><input type="text" id="vPrice" data-bind="visitors.price" inputmode="numeric" placeholder="0"><span class="u">円</span></div></div>
+        </div>
+        <div class="rows" id="rows-incomes" style="margin-top:6px"></div>
+        <div class="foot-row"><button type="button" class="btn" data-add="incomes">項目を足す</button><span class="sum">合計<b id="sum-inc">0円</b></span></div>
+      </section>
+      <section class="card">
+        <div class="head"><div><h2>5　何人くらい来そうか</h2><p class="sub">申込の人数で</p></div></div>
+        <div class="mini-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+          <div class="field"><label for="pLow">少なめ</label><div class="money"><input type="text" id="pLow" data-bind="people.low" inputmode="numeric" placeholder="0"><span class="u">人</span></div></div>
+          <div class="field"><label for="pMid">予想</label><div class="money"><input type="text" id="pMid" data-bind="people.mid" inputmode="numeric" placeholder="0"><span class="u">人</span></div></div>
+          <div class="field"><label for="pHigh">多め</label><div class="money"><input type="text" id="pHigh" data-bind="people.high" inputmode="numeric" placeholder="0"><span class="u">人</span></div></div>
+        </div>
+        <p class="warn" id="peopleWarn" style="margin-top:6px"></p>
+        <div class="mini-grid" style="margin-top:12px">
+          <div class="field"><label for="capacity">会場の定員</label><div class="money"><input type="text" id="capacity" data-bind="capacity" inputmode="numeric" placeholder="0"><span class="u">人</span></div><small>分からなければ空でOK</small></div>
+          <div class="field"><label for="safeMargin">何人の余裕があれば安心？</label><div class="money"><input type="text" id="safeMargin" data-bind="safeMargin" inputmode="numeric" placeholder="自動"><span class="u">人</span></div><small>予想から何人減っても黒字なら安心か。空なら自動で判断</small></div>
+          <div class="field"><label for="absentRate">当日の欠席</label><div class="money"><input type="text" id="absentRate" data-bind="absentRate" data-kind="pct" inputmode="decimal" placeholder="0"><span class="u">%</span></div><small>ふつう5〜15%</small></div>
+        </div>
+        <div class="field" style="margin-top:12px"><span class="lab">欠席した人の参加費</span>
+          <div class="choice">
+            <label><input type="radio" name="absentPays" value="false" data-bind="absentPays" data-kind="bool">もらえない（当日払い・返金あり）</label>
+            <label><input type="radio" name="absentPays" value="true" data-bind="absentPays" data-kind="bool">もらえる（先払いで返金なし）</label>
+          </div>
+        </div>
+      </section>
+      <section class="card">
+        <div class="head"><div><h2>6　予備費と、全体の上限</h2><p class="sub">上限は、決めたい人だけ</p></div></div>
+        <div class="mini-grid">
+          <div class="field"><label for="reserveRate">予備費</label><div class="money"><input type="text" id="reserveRate" data-bind="reserveRate" data-kind="pct" inputmode="decimal" placeholder="0"><span class="u">%</span></div><small>ふつう5〜10%</small></div>
+          <div class="field"><label for="budgetCap">全体の上限</label><div class="money"><input type="text" id="budgetCap" data-bind="budgetCap" inputmode="numeric" placeholder="なし"><span class="u">円</span></div><small>空ならなし</small></div>
+        </div>
+        <div id="capBox"></div>
+      </section>
+    </form>
+  </section>
+
+  <!-- ② 赤字にならないか見る -->
+  <section class="view" id="v-check" aria-labelledby="t-check">
+    <h2 class="sr-only" id="t-check">赤字にならないか見る</h2>
+    <p class="tab-lead">入れた予算で大丈夫かを見るところ。</p>
+    <section class="verdict" id="verdict" aria-live="polite"></section>
+    <section class="hero" id="hero"></section>
+    <section class="card"><div class="head"><div><h2 id="scenTitle">参加費を決めたときの収支</h2><p class="sub">少なめ・予想・多めの人数で</p></div></div><div class="scen" id="scen"></div></section>
+    <section class="card" aria-labelledby="beTitle">
+      <div class="head"><h2 id="beTitle">何人来れば黒字か（損益分岐点）</h2><span id="beChip"></span></div>
+      <div id="beBody"></div>
+    </section>
+    <section class="card"><div class="head"><div><h2>かかるお金に使える上限</h2></div></div><div id="maxBox"></div></section>
+    <section class="card">
+      <div class="head"><div><h2>人数と収支のグラフ</h2><p class="sub">0円より上なら黒字、下なら赤字</p></div></div>
+      <div class="legend"><span><i></i>黒字</span><span><i class="m"></i>赤字</span><span><b style="color:var(--minus)">●</b> 黒字になる人数</span><span>○ 少なめ・予想・多め</span></div>
+      <div class="fig" id="chartCheck"></div>
+    </section>
+    <section class="card"><div class="head"><h2>参加費ごとの収支</h2></div><div class="scroll" id="priceTable"></div></section>
+    <section class="card"><div class="head"><h2>かかるお金の内訳（予想の人数のとき）</h2></div><div id="breakdown"></div><p class="go-row"><button type="button" class="go-btn" data-go-tab="budget" data-focus="fixedCard">かかるお金を直す →</button><button type="button" class="go-btn" data-go-tab="budget" data-focus="feeRate">人数で増えるお金を直す →</button></p></section>
+  </section>
+
+  <!-- ③ 調整を考える -->
+  <section class="view" id="v-adjust" aria-labelledby="t-adjust">
+    <h2 class="sr-only" id="t-adjust">調整を考える</h2>
+    <p class="tab-lead">数字を動かして試すところ。ここで動かしても、予算は変わりません。</p>
+    <section class="card" id="playCard">
+      <div class="head"><div><h2>つまみで動かす</h2><p class="sub">グラフと収支がその場で変わります</p></div></div>
+      <div class="legend"><span><i></i>黒字</span><span><i class="m"></i>赤字</span><span><b style="color:var(--minus)">●</b> 黒字になる人数</span><span><b>●</b> いまの条件</span></div>
+      <div class="fig" id="chart"></div>
+      <div class="play-result">
+        <div><span id="prLabel">この条件の収支</span><b id="prProfit">—</b></div>
+        <div><span>黒字になる人数</span><b id="prBe">—</b></div>
+      </div>
+      <div id="sliders"></div>
+      <p class="changed" id="playChanged"></p>
+      <div class="btn-row" style="margin-top:8px">
+        <button type="button" class="btn" id="playReset">元に戻す</button>
+        <button type="button" class="btn" id="playApply">この条件を予算に入れる</button>
+      </div>
+    </section>
+    <section class="card"><div class="head"><div><h2 id="fixTitle">黒字にするには</h2><p class="sub" id="fixSub">いまの条件から、どれか1つを変えるとしたら</p></div></div><div class="fix-list" id="fixBox"></div></section>
+    <section class="card">
+      <div class="head"><div><h2>どの数字がよく効く？</h2><p class="sub">少し変わると、収支がどれだけ動くか（予想の人数で計算）</p></div></div>
+      <div class="sens" id="sens"></div>
+    </section>
+  </section>
+
+  <!-- ④ 比べる・まとめる -->
+  <section class="view" id="v-compare" aria-labelledby="t-compare">
+    <h2 class="sr-only" id="t-compare">比べる・まとめる</h2>
+    <p class="tab-lead">ほかと比べたり、提案書や会計ブックにまとめるところ。</p>
+    <section class="card">
+      <div class="head"><div><h2>まとめる</h2></div></div>
+      <div class="btn-row">
+        <button type="button" class="btn btn-pri" id="openPrint">提案書を作る</button>
+        <button type="button" class="btn" id="copyBudget">会計ブックに予算を送る</button>
+      </div>
+      <details class="acc" style="margin-top:12px">
+        <summary><span class="t"><b>会計ブックに送る予算の中身</b><span id="budgetSum">—</span></span><svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
+        <div class="in">
+          <div class="field" style="margin-top:10px"><label for="budgetEventId">会計ブックのイベントID（なくてもOK）</label><input type="text" id="budgetEventId" autocomplete="off" placeholder="例：EV-0001"></div>
+          <label class="check"><input type="checkbox" id="budgetWithReserve">予備費も予算に入れる（費目は「その他」）</label>
+          <div class="scroll" id="budgetBox"></div>
+          <p class="sub" style="margin-top:10px">自分で入れた費目は、会計ブックの「費目カテゴリ」にも同じ名前で足しておいてください。<br>「会計ブックに予算を送る」を押すとコピーされます。会計ブックの「予算」シートの、A列の空いているいちばん上のセルに貼り付けてください。</p>
+        </div>
+      </details>
+    </section>
+    <section class="card">
+      <div class="head"><div><h2>案を並べる</h2><p class="sub">「景品あり／なし」のように、このイベントの中で3つまで</p></div></div>
+      <div class="cmp-pick"><div class="field" style="flex:1 1 180px"><label for="planName" class="sr-only">案の名前</label><input type="text" id="planName" placeholder="案の名前（例：景品あり）" autocomplete="off"></div><button type="button" class="btn btn-pri" id="savePlan" style="flex:0 0 auto">いまの予算を案にする</button></div>
+      <p class="msg" id="planMsg" role="status"></p>
+      <div class="scroll" id="plansBox"></div>
+    </section>
+    <section class="card">
+      <div class="head"><div><h2>前のイベントと比べる</h2></div></div>
+      <div id="cmpBox"></div>
+    </section>
+    <section class="card" id="actualCard">
+      <div class="head"><div><h2>このイベントの実際の数字（終わったあとに）</h2><p class="sub">次のイベントで比べたり、コピーしたりできます</p></div></div>
+      <div class="btn-row">
+        <label class="btn" for="csvInput" style="cursor:pointer">会計ブックのCSVを読み込む</label>
+        <button type="button" class="btn" id="clearActual">実際の数字を消す</button>
+      </div>
+      <input type="file" id="csvInput" accept=".csv,text/csv" class="sr-only">
+      <p class="msg" id="actualMsg" role="status"></p>
+      <div class="mini-grid" style="margin-top:12px">
+        <div class="field"><label for="aPeople">申込</label><div class="money"><input type="text" id="aPeople" data-actual="people" inputmode="numeric" placeholder="0"><span class="u">人</span></div></div>
+        <div class="field"><label for="aAtt">来た人</label><div class="money"><input type="text" id="aAtt" data-actual="attended" inputmode="numeric" placeholder="0"><span class="u">人</span></div></div>
+        <div class="field"><label for="aIncome">収入の合計</label><div class="money"><input type="text" id="aIncome" data-actual="income" inputmode="numeric" placeholder="0"><span class="u">円</span></div></div>
+        <div class="field"><label for="aCost">支出の合計</label><div class="money"><input type="text" id="aCost" data-actual="cost" inputmode="numeric" placeholder="0"><span class="u">円</span></div><small>CSVを読み込むと自動で入ります</small></div>
+      </div>
+      <div class="scroll" id="actualBox" style="margin-top:12px"></div>
+    </section>
+  </section>
+</div>
+
+<datalist id="catList"></datalist>
+<nav class="tabbar" id="tabbar" role="tablist" aria-label="画面の切りかえ" hidden>
+  <button type="button" role="tab" data-tab="budget" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>予算を<br>作る</button>
+  <button type="button" role="tab" data-tab="check" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 19h16"/><path d="M5 15l4-4 3 3 6-7"/></svg>赤字にならないか<br>見る</button>
+  <button type="button" role="tab" data-tab="adjust" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>調整を<br>考える</button>
+  <button type="button" role="tab" data-tab="compare" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M7 4v16M17 4v16"/><path d="M4 8h6M14 14h6"/></svg>比べる・<br>まとめる</button>
+</nav>
+
+<div id="printView"></div>
+
+<dialog id="askBox" aria-labelledby="askText">
+  <p id="askText" style="margin-bottom:18px;line-height:1.7"></p>
+  <div class="btn-row"><button type="button" class="btn" id="askNo">やめる</button><button type="button" class="btn btn-pri" id="askYes">はい</button></div>
+</dialog>
+
+<dialog id="newBox" aria-labelledby="newTitle">
+  <h2 id="newTitle">新しいイベントを作る</h2>
+  <div class="field"><label for="newName">イベント名</label><input type="text" id="newName" autocomplete="off" placeholder="例：春のゲーム大会 第4回"></div>
+  <p class="sub" style="margin:14px 0 8px">どこから始める？（あとからいつでも変えられます）</p>
+  <div class="start-grid" id="newStart">
+    <button type="button" class="btn btn-pri" data-start="blank">ゼロから入れる<small>項目ごとに入れていく</small></button>
+    <button type="button" class="btn" data-start="copy">前のイベントからコピー<small>前のイベントの予算を写して直す</small></button>
+  </div>
+  <div class="field" id="newCopyField" style="margin-top:12px" hidden><label for="newFrom">コピーするイベント</label><select id="newFrom"></select>
+    <div class="seg2" style="margin-top:8px"><label><input type="radio" name="newWhat" value="plan" checked>そのイベントの予算</label><label><input type="radio" name="newWhat" value="actual">実際にかかったお金</label></div>
+  </div>
+  <div class="btn-row" style="margin-top:16px"><button type="button" class="btn" id="newCancel">やめる</button><button type="button" class="btn btn-pri" id="newOk">作る</button></div>
+</dialog>
+
+<dialog id="guide" aria-labelledby="guideTitle">
+  <h2 id="guideTitle">こんなふうに使います</h2>
+  <ol class="steps">
+    <li><div><b>イベントを作る</b><span>イベントごとに作ります。前のイベントからコピーもできます。</span></div></li>
+    <li><div><b>予算を作る</b><span>かかるお金・参加費・来そうな人数を入れます。</span></div></li>
+    <li><div><b>赤字にならないか見る</b><span>赤字にならない参加費と、何人来れば黒字かが出ます。</span></div></li>
+    <li><div><b>調整を考える</b><span>つまみで動かして、ほかの案を試せます。</span></div></li>
+  </ol>
+  <div class="btn-row"><button type="button" class="btn" id="guideClose">自分で入れる</button><button type="button" class="btn btn-pri" id="guideSample">サンプルで試す</button></div>
+</dialog>
+<script>
+{
+/* =====================================================================
+   小さな道具
+   ===================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const clone = o => JSON.parse(JSON.stringify(o));
+const uid = () => Math.random().toString(36).slice(2, 10);
+const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = n => Math.round(n).toLocaleString('ja-JP');
+const yen = n => fmt(n) + '円';
+const sumAmt = list => list.reduce((t, x) => t + (Number(x.amount) || 0), 0);
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function parseNum(v){
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  const s = String(v ?? '').replace(/[０-９．－]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[^\d.\-]/g, '');
+  const n = parseFloat(s);
+  return isFinite(n) ? n : 0;
+}
+// 収支を「▲ ＋1,000円 黒字」の形で（色・記号・文字の3つで伝える）
+function pl(n, withChip = true){
+  const r = Math.round(n);
+  const cls = r > 0 ? 'plus' : r < 0 ? 'minus' : 'even';
+  const mark = r > 0 ? '▲ ' : r < 0 ? '▼ ' : '';
+  const sign = r > 0 ? '＋' : r < 0 ? '−' : '±';
+  const word = r > 0 ? '黒字' : r < 0 ? '赤字' : 'トントン';
+  return `<span class="pl ${cls === 'even' ? '' : cls}">${mark}${sign}${fmt(Math.abs(r))}円</span>${withChip ? `<span class="chip ${cls}">${word}</span>` : ''}`;
+}
+const plText = n => (n >= 0.5 ? '＋' : n <= -0.5 ? '−' : '±') + yen(Math.abs(n));
+// 費目：一覧にない名前も自由に使える。空なら、項目名が一覧にあればそれ、なければ「その他」
+function fixCat(cat, name){
+  const c = String(cat ?? '').trim();
+  if (c) return c;
+  const C = CONFIG.categories;
+  if (C.includes(name)) return name;
+  return C.includes('その他') ? 'その他' : C[C.length - 1];
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`; };
+
+/* =====================================================================
+   データの形
+   ・store.events：イベントの一覧。1つのイベント ＝ { 名前, 予算（state）, 案（plans）, 実際の数字（actual） }
+   ・前の版（イベントの一覧がない形）のデータも、1つのイベントとして読み込みます
+   ===================================================================== */
+function normalize(s){
+  const d = CONFIG.defaults;
+  s = (s && typeof s === 'object') ? s : {};
+  const out = {};
+  out.eventName = String(s.eventName ?? d.eventName);
+  ['fixed', 'perPerson', 'incomes'].forEach(k => {
+    const src = Array.isArray(s[k]) ? s[k] : d[k];
+    out[k] = src.map(x => {
+      const item = { id: x.id || uid(), name: String(x.name ?? ''), amount: Math.max(0, parseNum(x.amount)) };
+      if (k !== 'incomes') item.cat = fixCat(x.cat, x.name);
+      if (k === 'fixed' && Array.isArray(x.subs) && x.subs.length){
+        item.subs = x.subs.map(u => ({ id: u.id || uid(), name: String(u.name ?? ''), amount: Math.max(0, parseNum(u.amount)) }));
+        item.amount = sumAmt(item.subs);
+      }
+      return item;
+    });
+  });
+  out.feeRate = clamp(parseNum(s.feeRate ?? d.feeRate), 0, 100);
+  out.price = Math.max(0, parseNum(s.price ?? d.price));
+  out.visitors = { count: Math.max(0, parseNum(s.visitors?.count ?? 0)), price: Math.max(0, parseNum(s.visitors?.price ?? 0)) };
+  out.people = ['low', 'mid', 'high'].reduce((o, k) => (o[k] = Math.max(0, Math.round(parseNum(s.people?.[k] ?? 0))), o), {});
+  out.capacity = Math.max(0, Math.round(parseNum(s.capacity ?? 0)));
+  out.absentRate = clamp(parseNum(s.absentRate ?? d.absentRate), 0, 100);
+  out.reserveRate = clamp(parseNum(s.reserveRate ?? d.reserveRate), 0, 100);
+  out.absentPays = s.absentPays === true;
+  out.budgetCap = Math.max(0, parseNum(s.budgetCap ?? 0));
+  out.safeMargin = Math.max(0, Math.round(parseNum(s.safeMargin ?? 0)));
+  out.budgetEventId = String(s.budgetEventId ?? '');
+  out.budgetWithReserve = s.budgetWithReserve !== false;
+  return out;
+}
+function normActual(a){
+  if (!a || typeof a !== 'object') return null;
+  const byCat = a.byCat && typeof a.byCat === 'object' ? Object.fromEntries(Object.entries(a.byCat).map(([k, v]) => [String(k), parseNum(v)])) : null;
+  const out = { people: Math.round(parseNum(a.people)), attended: Math.round(parseNum(a.attended)), income: parseNum(a.income), cost: parseNum(a.cost ?? a.total), byCat,
+    fileName: String(a.fileName || ''), count: parseNum(a.count), needCheck: parseNum(a.needCheck), unread: parseNum(a.unread) };
+  return (out.people || out.attended || out.income || out.cost || byCat) ? out : null;
+}
+function makeEvent(state, extra = {}){
+  const st = normalize(state || CONFIG.defaults);
+  return { id: extra.id || uid(), createdAt: extra.createdAt || new Date().toISOString(), state: st,
+    plans: Array.isArray(extra.plans) ? extra.plans.slice(0, CONFIG.maxPlans).map(p => ({ id: p.id || uid(), name: String(p.name || '案'), state: normalize(p.state) })) : [],
+    actual: normActual(extra.actual) };
+}
+function normalizeStore(st){
+  st = (st && typeof st === 'object') ? st : {};
+  let events;
+  if (Array.isArray(st.events)) events = st.events.map(e => makeEvent(e.state, e));
+  else {
+    // 前の版：入力1つ＋案＋（v3なら）前のイベントの記録
+    events = [];
+    const cur = st.current;
+    const hasCur = cur && (sumAmt(cur.fixed || []) + (cur.price || 0) + (cur.people?.mid || 0) > 0);
+    (st.history || []).forEach(h => events.push(makeEvent({ ...CONFIG.defaults, eventName: h.name, price: h.price }, { actual: { people: h.people, attended: h.attended, income: h.income, cost: h.cost } })));
+    if (hasCur) events.push(makeEvent(cur, { plans: st.plans, actual: st.actuals ? { ...st.actuals, cost: st.actuals.total } : null }));
+  }
+  return { v: 4, events, curId: st.curId || '', tab: st.tab || 'budget', seenGuide: !!st.seenGuide, savedAt: st.savedAt || '' };
+}
+function loadStore(){
+  try { const raw = localStorage.getItem(CONFIG.storageKey); if (raw) return normalizeStore(JSON.parse(raw)); } catch (e) { /* 読めなければ空から */ }
+  return normalizeStore({});
+}
+let store = loadStore();
+let ev = null;      // いま開いているイベント
+let state = null;   // そのイベントの予算
+const evName = e => e.state.eventName || '名前のないイベント';
+let saveTimer;
+function save(){
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    store.savedAt = new Date().toISOString();
+    try { localStorage.setItem(CONFIG.storageKey, JSON.stringify(store)); } catch (e) { /* 保存できない環境でも動きは続ける */ }
+    Drive.queue();
+  }, 300);
+}
+
+/* =====================================================================
+   計算のしくみ
+   ・当日来る人数 ＝ 申込 ×（1 − 欠席率）
+   ・かかるお金 ＝（人数に関係ないお金 ＋ 1人ごとのお金 × 当日来る人数）×（1 ＋ 予備費）＋ 決済手数料
+   ・入るお金 ＝ 参加費 × 払う人数 ＋ 見学料 ＋ 協賛など
+   ===================================================================== */
+function model(s){
+  const F = sumAmt(s.fixed), v = sumAmt(s.perPerson), S = sumAmt(s.incomes);
+  const p = s.feeRate / 100, a = s.absentRate / 100, r = s.reserveRate / 100;
+  const vRev = s.visitors.count * s.visitors.price;
+  function at(price, n, Fx = F){
+    const att = Math.round(n * (1 - a));
+    const payers = s.absentPays ? n : att;
+    const gross = payers * price + vRev, fee = gross * p, varCost = att * v;
+    const reserve = (Fx + varCost) * r, income = gross + S, cost = Fx + varCost + reserve + fee;
+    return { n, att, payers, gross, fee, varCost, reserve, income, cost, profit: income - cost };
+  }
+  function minPrice(n, Fx = F){
+    const x = at(0, n, Fx);
+    if (x.payers <= 0 || p >= 1) return null;
+    const need = (Fx + x.varCost) * (1 + r) - vRev * (1 - p) - S;
+    if (need <= 0) return 0;
+    return Math.ceil(need / (x.payers * (1 - p)) / CONFIG.roundUnit - 1e-9) * CONFIG.roundUnit;
+  }
+  function breakEven(price, Fx = F){
+    for (let n = 0; n <= CONFIG.maxPeopleSearch; n++) if (at(price, n, Fx).profit > -0.5) return n;
+    return null;
+  }
+  // 人数に関係ないお金を、いくらまでにすれば赤字にならないか
+  function maxFixed(price, n){
+    const x = at(price, n, 0);
+    return (x.income - x.fee) / (1 + r) - x.varCost;
+  }
+  return { F, v, S, p, a, r, vRev, at, minPrice, breakEven, maxFixed };
+}
+const venueTotal = s => s.fixed.filter(f => f.cat === '会場費').reduce((t, f) => t + f.amount, 0);
+const hasVenue = s => s.fixed.some(f => f.cat === '会場費');
+// 費目ごとの見込み（人数に関係ないお金＋1人ごとのお金×予想の当日人数）
+function planByCat(s){
+  const m = model(s), x = m.at(s.price, s.people.mid), out = {};
+  s.fixed.forEach(f => { out[f.cat] = (out[f.cat] || 0) + f.amount; });
+  s.perPerson.forEach(f => { out[f.cat] = (out[f.cat] || 0) + f.amount * x.att; });
+  return out;
+}
+
+/* =====================================================================
+   画面の切りかえ（イベントの一覧 ⇄ イベントの中の4つのタブ）
+   ===================================================================== */
+const TABS = ['budget', 'check', 'adjust', 'compare'];
+function openEvent(id, tab){
+  ev = store.events.find(e => e.id === id);
+  if (!ev){ showList(); return; }
+  state = ev.state; store.curId = ev.id;
+  fillInputs(); syncPlay();
+  $('#v-list').classList.remove('on');
+  $('#barTop').hidden = false; $('#tabbar').hidden = false;
+  showTab(tab || store.tab || 'budget');
+  renderAll(); save();
+}
+function showTab(t){
+  if (!TABS.includes(t)) t = 'budget';
+  store.tab = t;
+  TABS.forEach(k => { $('#v-' + k).classList.toggle('on', k === t); });
+  $$('#tabbar [data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
+  window.scrollTo({ top: 0 });
+  requestAnimationFrame(() => { drawCharts(); });
+}
+function showList(){
+  ev = null; state = null; store.curId = '';
+  TABS.forEach(k => $('#v-' + k).classList.remove('on'));
+  $('#barTop').hidden = true; $('#tabbar').hidden = true;
+  $('#v-list').classList.add('on');
+  renderList(); window.scrollTo({ top: 0 }); save();
+}
+$('#tabbar').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b){ showTab(b.dataset.tab); save(); } });
+$('#backBtn').addEventListener('click', showList);
+
+/* ---------- イベントの一覧 ---------- */
+function eventSummary(e){
+  const s = e.state, m = model(s), mid = s.people.mid;
+  return { mp: mid ? m.minPrice(mid) : null, profit: mid && s.price ? m.at(s.price, mid).profit : null, be: s.price ? m.breakEven(s.price) : null };
+}
+function renderList(){
+  const box = $('#evList');
+  if (!store.events.length){
+    box.innerHTML = `<div class="card"><h2>はじめてのイベントを作りましょう</h2><p class="sub" style="margin:6px 0 12px">サンプルで動きを見てから始めることもできます。</p><div class="btn-row"><button type="button" class="btn" data-sample>サンプルで試す</button></div></div>`;
+    return;
+  }
+  const list = [...store.events].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  box.innerHTML = list.map(e => {
+    const x = eventSummary(e), a = e.actual;
+    return `<article class="ev-card">
+      <div class="t"><h3>${esc(evName(e))}</h3>${a ? '<span class="chip even">終わったイベント</span>' : ''}</div>
+      <div class="meta">
+        ${x.mp != null ? `<span>赤字にならない参加費 <b>${yen(x.mp)}〜</b></span>` : ''}
+        ${x.profit != null ? `<span>予想の収支 ${pl(x.profit, false)}</span>` : ''}
+        ${a && (a.income || a.cost) ? `<span>実際の収支 ${pl(a.income - a.cost, false)}</span>` : ''}
+        ${x.mp == null && x.profit == null && !a ? '<span>まだ入力中</span>' : ''}
+      </div>
+      <div class="btn-row"><button type="button" class="btn btn-pri" data-open-ev="${e.id}">開く</button><button type="button" class="btn" data-dup-ev="${e.id}">コピーして新しいイベント</button><button type="button" class="btn" data-del-ev="${e.id}">消す</button></div>
+    </article>`;
+  }).join('');
+}
+$('#evList').addEventListener('click', async e => {
+  const o = e.target.closest('[data-open-ev]'), d = e.target.closest('[data-del-ev]'), c = e.target.closest('[data-dup-ev]');
+  if (e.target.closest('[data-sample]')) return loadSample();
+  if (o) openEvent(o.dataset.openEv, 'budget');
+  if (c) openNewBox(c.dataset.dupEv);
+  if (d){
+    const x = store.events.find(v => v.id === d.dataset.delEv);
+    if (x && await ask(`「${evName(x)}」を消します。予算・案・実際の数字もすべて消えます。よろしいですか？`, '消す')){ store.events = store.events.filter(v => v.id !== x.id); renderList(); save(); }
+  }
+});
+
+/* ---------- 新しいイベント ---------- */
+const newBox = $('#newBox');
+let newStart = 'blank';
+function openNewBox(fromId){
+  const others = store.events;
+  $('#newName').value = '';
+  $('#newFrom').innerHTML = others.map(e => `<option value="${e.id}">${esc(evName(e))}${e.actual?.byCat ? '（実績あり）' : ''}</option>`).join('');
+  $('[data-start=copy]').disabled = !others.length;
+  newStart = fromId ? 'copy' : 'blank';
+  if (fromId) $('#newFrom').value = fromId;
+  paintStart();
+  if (newBox.showModal) newBox.showModal(); else newBox.setAttribute('open', '');
+  $('#newName').focus();
+}
+function paintStart(){
+  $$('#newStart [data-start]').forEach(b => b.classList.toggle('btn-pri', b.dataset.start === newStart));
+  $('#newCopyField').hidden = newStart !== 'copy';
+  const src = store.events.find(e => e.id === $('#newFrom').value);
+  const act = $('input[name=newWhat][value=actual]');
+  act.disabled = !src?.actual?.byCat; if (act.disabled) $('input[name=newWhat][value=plan]').checked = true;
+}
+$('#newStart').addEventListener('click', e => { const b = e.target.closest('[data-start]'); if (b && !b.disabled){ newStart = b.dataset.start; paintStart(); } });
+$('#newFrom').addEventListener('change', paintStart);
+$('#newCancel').addEventListener('click', () => newBox.close ? newBox.close() : newBox.removeAttribute('open'));
+$('#newBtn, #newEventBtn') && $('#newEventBtn').addEventListener('click', () => openNewBox());
+$('#newOk').addEventListener('click', () => {
+  let st = clone(CONFIG.defaults);
+  if (newStart === 'copy'){
+    const src = store.events.find(e => e.id === $('#newFrom').value);
+    if (src) st = copyState(src, $('input[name=newWhat]:checked').value);
+  }
+  st.eventName = $('#newName').value.trim() || `新しいイベント（${today()}）`;
+  const e = makeEvent(st);
+  store.events.push(e);
+  if (newBox.close) newBox.close(); else newBox.removeAttribute('open');
+  openEvent(e.id, 'budget');
+  toast(newStart === 'copy' ? 'コピーして新しいイベントを作りました。変えるところだけ直してください' : '新しいイベントを作りました');
+});
+// 前のイベントから写す。what：plan（そのイベントの予算）／actual（実際にかかったお金を費目ごとに）
+function copyState(src, what){
+  const st = clone(src.state);
+  st.fixed = st.fixed.map(f => ({ ...f, id: uid(), subs: f.subs ? f.subs.map(u => ({ ...u, id: uid() })) : undefined }));
+  st.perPerson = st.perPerson.map(f => ({ ...f, id: uid() }));
+  st.incomes = st.incomes.map(f => ({ ...f, id: uid() }));
+  if (what === 'actual' && src.actual?.byCat){
+    // 実際の出費には「人数で増えるお金」も入っているので、費目ごとの合計を「かかるお金」として写し、1人ごとのお金は空にする
+    st.fixed = Object.entries(src.actual.byCat).filter(([, v]) => v > 0).map(([cat, v]) => ({ id: uid(), name: cat, cat: fixCat(cat), amount: Math.round(v) }));
+    st.perPerson = [{ id: uid(), name: '', cat: '備品', amount: 0 }];
+    st.reserveRate = 0;
+  }
+  st.budgetEventId = '';
+  return st;
+}
+
+/* =====================================================================
+   予算を作る（入力）
+   ===================================================================== */
+const ROW_LABEL = { fixed: '金額', perPerson: '1人あたりの金額', incomes: '金額' };
+const PLACE = { fixed: '項目名（例：会場費）', perPerson: '項目名（例：参加賞）', incomes: '項目名（例：協賛）' };
+const openSubs = new Set();
+const X_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+function renderRows(list){
+  $('#rows-' + list).innerHTML = state[list].map(item => {
+    const hasSubs = list === 'fixed' && item.subs && item.subs.length;
+    const open = list === 'fixed' && openSubs.has(item.id);
+    return `<div class="item${list === 'incomes' ? ' no-cat' : ''}" data-list="${list}" data-id="${item.id}">
+      <input type="text" data-f="name" value="${esc(item.name)}" placeholder="${PLACE[list]}" autocomplete="off" aria-label="項目名">
+      ${list === 'incomes' ? '' : `<div class="cat"><span class="cat-tag" aria-hidden="true">費目</span><input type="text" data-f="cat" list="catList" value="${esc(item.cat)}" placeholder="費目" autocomplete="off" aria-label="${esc(item.name || 'この項目')}の費目（選ぶか、自由に入力）"></div>`}
+      <div class="money"><input type="text" data-f="amount" inputmode="numeric" autocomplete="off" value="${item.amount ? fmt(item.amount) : ''}" placeholder="0" aria-label="${esc(item.name || 'この項目')}の${ROW_LABEL[list]}"${hasSubs ? ' readonly title="内訳の合計です"' : ''}><span class="u">円</span></div>
+      <button type="button" class="icon-btn" data-remove aria-label="${esc(item.name || 'この項目')}を消す">${X_ICON}</button>
+      ${list === 'fixed' ? `<button type="button" class="sub-toggle" data-toggle-subs aria-expanded="${open}">${open ? '内訳を閉じる' : hasSubs ? `内訳を見る（${item.subs.length}件）` : '＋ 内訳を書く'}</button>` : ''}
+      ${open ? `<div class="subs">${(item.subs || []).map(u => `<div class="sub-row" data-sub="${u.id}"><input type="text" data-sf="name" value="${esc(u.name)}" placeholder="例：ペン" autocomplete="off" aria-label="内訳の名前"><div class="money"><input type="text" data-sf="amount" inputmode="numeric" value="${u.amount ? fmt(u.amount) : ''}" placeholder="0" aria-label="${esc(u.name || '内訳')}の金額"><span class="u">円</span></div><button type="button" class="icon-btn" data-remove-sub aria-label="${esc(u.name || 'この内訳')}を消す">${X_ICON}</button></div>`).join('')}
+        <button type="button" class="sub-toggle" data-add-sub>＋ 内訳を足す</button><p class="sub" style="margin-top:2px">内訳を書くと、上の金額は内訳の合計になります</p></div>` : ''}
+    </div>`;
+  }).join('');
+}
+const getPath = (o, p) => p.split('.').reduce((x, k) => x?.[k], o);
+function setPath(o, p, v){ const ks = p.split('.'), last = ks.pop(); ks.reduce((x, k) => x[k], o)[last] = v; }
+function fillInputs(){
+  $$('#inputs [data-bind]').forEach(el => {
+    const val = getPath(state, el.dataset.bind);
+    if (el.type === 'radio') el.checked = String(val) === el.value;
+    else if (el.dataset.kind === 'text') el.value = val ?? '';
+    else if (el.dataset.kind === 'pct') el.value = val ? String(val) : '';
+    else el.value = val ? fmt(val) : '';
+  });
+  ['fixed', 'perPerson', 'incomes'].forEach(renderRows);
+  $('#budgetEventId').value = state.budgetEventId || '';
+  $('#budgetWithReserve').checked = state.budgetWithReserve;
+  fillActual();
+}
+$('#inputs').addEventListener('input', e => {
+  const t = e.target, row = t.closest('.item');
+  if (row){
+    const item = state[row.dataset.list].find(x => x.id === row.dataset.id);
+    if (!item) return;
+    if (t.dataset.sf){
+      const u = item.subs.find(x => x.id === t.closest('[data-sub]').dataset.sub); if (!u) return;
+      if (t.dataset.sf === 'name') u.name = t.value; else u.amount = Math.max(0, parseNum(t.value));
+      item.amount = sumAmt(item.subs);
+      const a = row.querySelector('[data-f=amount]'); if (a) a.value = item.amount ? fmt(item.amount) : '';
+    } else if (t.dataset.f === 'name') item.name = t.value;
+    else if (t.dataset.f === 'cat') item.cat = t.value.trim() || 'その他';
+    else if (t.dataset.f === 'amount' && !(item.subs && item.subs.length)) item.amount = Math.max(0, parseNum(t.value));
+  } else if (t.dataset.bind){
+    const k = t.dataset.kind;
+    let v = k === 'text' ? t.value : k === 'bool' ? t.value === 'true' : k === 'pct' ? clamp(parseNum(t.value), 0, 100) : Math.max(0, parseNum(t.value));
+    if (/^people\.|^capacity/.test(t.dataset.bind)) v = Math.round(v);
+    setPath(state, t.dataset.bind, v);
+  }
+  changed();
+});
+$('#inputs').addEventListener('change', e => {
+  if (e.target.type === 'radio' || e.target.tagName === 'SELECT') e.target.dispatchEvent(new Event('input', { bubbles: true }));
+});
+$('#inputs').addEventListener('focusout', e => {
+  const t = e.target;
+  if (t.dataset.f === 'cat'){ if (!t.value.trim()) t.value = 'その他'; return; }
+  if (t.type !== 'text' || t.dataset.kind === 'text' || t.dataset.f === 'name' || t.dataset.sf === 'name' || t.value.trim() === '' || t.readOnly) return;
+  const n = parseNum(t.value);
+  t.value = t.dataset.kind === 'pct' ? String(clamp(n, 0, 100)) : (n ? fmt(n) : '');
+});
+$('#inputs').addEventListener('click', e => {
+  const add = e.target.closest('[data-add]');
+  if (add){
+    const list = add.dataset.add, item = { id: uid(), name: '', amount: 0 };
+    if (list !== 'incomes') item.cat = list === 'perPerson' ? '備品' : 'その他';
+    state[list].push(item); renderRows(list);
+    $(`[data-id="${item.id}"] [data-f=name]`).focus();
+    changed(); return;
+  }
+  const row = e.target.closest('.item'); if (!row) return;
+  const list = row.dataset.list, item = state[list].find(x => x.id === row.dataset.id);
+  if (e.target.closest('[data-remove]')){ state[list] = state[list].filter(x => x.id !== row.dataset.id); renderRows(list); changed(); return; }
+  if (e.target.closest('[data-toggle-subs]')){
+    if (openSubs.has(item.id)) openSubs.delete(item.id);
+    else { openSubs.add(item.id); if (!item.subs || !item.subs.length) item.subs = [{ id: uid(), name: '', amount: item.amount }]; }
+    renderRows(list); changed(); return;
+  }
+  if (e.target.closest('[data-add-sub]')){
+    const u = { id: uid(), name: '', amount: 0 }; item.subs.push(u); renderRows(list);
+    $(`[data-sub="${u.id}"] [data-sf=name]`).focus(); changed(); return;
+  }
+  const rs = e.target.closest('[data-remove-sub]');
+  if (rs){
+    const sid = rs.closest('[data-sub]').dataset.sub;
+    item.subs = item.subs.filter(u => u.id !== sid);
+    if (item.subs.length) item.amount = sumAmt(item.subs); else delete item.subs; // 内訳がなくなったら、最後の合計をそのまま残す
+    renderRows(list); changed();
+  }
+});
+
+/* ---------- 全体の上限 ---------- */
+function renderCap(m){
+  const s = state, box = $('#capBox');
+  const others = store.events.filter(e => e.id !== ev.id && (e.actual?.byCat || sumAmt(e.state.fixed) > 0));
+  const alloc = others.length ? `<details class="acc" style="margin-top:12px"><summary><span class="t"><b>前のイベントの割合で振り分ける</b><span>上限の中で、前のイベントと同じ割合に「かかるお金」を分ける</span></span><svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
+    <div class="in"><div class="cmp-pick" style="margin-top:10px"><label for="allocFrom" class="sr-only">割合を使うイベント</label><select id="allocFrom" style="flex:1 1 200px">${others.map(e => `<option value="${e.id}">${esc(evName(e))}</option>`).join('')}</select><button type="button" class="btn" id="allocGo" style="flex:0 0 auto">振り分ける</button></div>
+    <p class="sub">予想の人数で、上限から「人数で増えるお金・予備費・手数料」を引いた残りを分けます。いまの「かかるお金」は置きかわります。</p></div></details>` : '';
+  if (!s.budgetCap){ box.innerHTML = `<p class="hint" style="margin-top:10px">上限を入れると、ここに「上限まであといくら」が出ます。</p>`; return; }
+  const mid = s.people.mid, x = m.at(s.price, mid), total = x.cost, rest = s.budgetCap - total, over = rest < 0;
+  box.innerHTML = `<div style="margin-top:12px"><div class="fix-list"><div><span>予算の合計（予想${mid}人・予備費こみ）</span><b>${yen(total)}</b></div></div>
+    <div class="cap-bar${over ? ' over' : ''}" aria-hidden="true"><i style="width:${clamp(total / s.budgetCap * 100, 0, 100).toFixed(1)}%"></i></div>
+    <p style="font-size:14px">${over ? `<span class="pl minus">▼ 上限を${yen(-rest)}こえています</span>` : `<span class="pl plus">上限まで あと${yen(rest)}</span>`}</p></div>${alloc}`;
+}
+$('#capBox').addEventListener('click', async e => {
+  if (e.target.id !== 'allocGo') return;
+  const src = store.events.find(x => x.id === $('#allocFrom').value); if (!src) return;
+  const ratio = src.actual?.byCat ? src.actual.byCat : planByCat(src.state);
+  const tot = Object.values(ratio).reduce((t, v) => t + Math.max(0, v), 0);
+  if (!tot){ toast('そのイベントには、振り分けに使える金額がありません'); return; }
+  const m = model(state), x = m.at(state.price, state.people.mid, 0);
+  const avail = Math.floor(((state.budgetCap - x.fee) / (1 + m.r) - x.varCost) / 100) * 100;
+  if (avail <= 0){ toast('上限が、人数で増えるお金などより小さいため振り分けられません'); return; }
+  if (!await ask(`「${evName(src)}」と同じ割合で、${yen(avail)}を「かかるお金」に振り分けます。いまの「かかるお金」は置きかわります。よろしいですか？`, '振り分ける')) return;
+  const entries = Object.entries(ratio).filter(([, v]) => v > 0);
+  state.fixed = entries.map(([cat, v]) => ({ id: uid(), name: cat, cat: fixCat(cat), amount: Math.floor(avail * v / tot / 100) * 100 }));
+  const diff = avail - sumAmt(state.fixed); if (state.fixed[0]) state.fixed[0].amount += diff;
+  renderRows('fixed'); changed(true); toast('振り分けました。金額は自由に直せます');
+});
+
+/* ---------- 前のイベントからコピー（予算タブ） ---------- */
+function renderCopyBox(){
+  const others = store.events.filter(e => e.id !== ev.id);
+  if (!others.length){ $('#copyBox').innerHTML = '<p class="sub" style="margin-top:10px">ほかのイベントがまだありません。イベントの一覧で作ると、ここからコピーできます。</p>'; return; }
+  $('#copyBox').innerHTML = `<div class="field" style="margin-top:10px"><label for="cpFrom">コピーするイベント</label><select id="cpFrom">${others.map(e => `<option value="${e.id}">${esc(evName(e))}${e.actual?.byCat ? '（実績あり）' : ''}</option>`).join('')}</select></div>
+    <div class="seg2" style="margin-top:8px"><label><input type="radio" name="cpWhat" value="plan" checked>そのイベントの予算</label><label><input type="radio" name="cpWhat" value="actual">実際にかかったお金</label></div>
+    <div class="seg2" style="margin-top:8px"><label><input type="radio" name="cpHow" value="replace" checked>いまの予算と置きかえる</label><label><input type="radio" name="cpHow" value="add">いまの予算に足す</label></div>
+    <div class="btn-row" style="margin-top:10px"><button type="button" class="btn btn-pri" id="cpGo">コピーする</button></div>`;
+}
+$('#copyBox').addEventListener('click', async e => {
+  if (e.target.id !== 'cpGo') return;
+  const src = store.events.find(x => x.id === $('#cpFrom').value); if (!src) return;
+  const what = $('input[name=cpWhat]:checked').value, how = $('input[name=cpHow]:checked').value;
+  if (what === 'actual' && !src.actual?.byCat){ toast('そのイベントには、実際にかかったお金（費目ごと）が入っていません'); return; }
+  const st = copyState(src, what);
+  if (how === 'replace'){
+    if (!await ask(`「${evName(src)}」の${what === 'actual' ? '実際にかかったお金' : '予算'}で、いまの予算を置きかえます。イベント名はそのままです。よろしいですか？`, '置きかえる')) return;
+    const name = state.eventName, id = state.budgetEventId;
+    Object.assign(state, normalize({ ...st, eventName: name, budgetEventId: id }));
+  } else {
+    state.fixed.push(...normalize(st).fixed);
+    if (what === 'plan'){ state.perPerson.push(...normalize(st).perPerson.filter(f => f.amount > 0)); state.incomes.push(...normalize(st).incomes.filter(f => f.amount > 0)); }
+  }
+  fillInputs(); syncPlay(); changed(true);
+  $('#copyAcc').open = false; toast('コピーしました');
+});
+
+// 費目の候補（一覧＋このイベントで自分で入れた費目）
+function renderCatList(){
+  const all = [...new Set([...CONFIG.categories, ...state.fixed.map(f => f.cat), ...state.perPerson.map(f => f.cat)].filter(Boolean))];
+  $('#catList').innerHTML = all.map(c => `<option value="${esc(c)}"></option>`).join('');
+}
+
+/* =====================================================================
+   いつも見える3つの数字
+   ===================================================================== */
+function renderKpis(m){
+  const s = state, mid = s.people.mid;
+  const mp = mid ? m.minPrice(mid) : null, be = s.price ? m.breakEven(s.price) : null;
+  $('#evName').textContent = evName(ev);
+  $('#k1').textContent = mp == null ? '—' : yen(mp) + '〜';
+  $('#k2').innerHTML = mid && s.price ? pl(m.at(s.price, mid).profit, false) : '—';
+  $('#k3').textContent = be == null ? (s.price ? 'なし' : '—') : be + '人〜';
+}
+
+/* =====================================================================
+   赤字にならないか見る
+   ===================================================================== */
+let lastHero = null;
+function animateNum(el, to){
+  const from = Number(el.dataset.v || 0);
+  el.dataset.v = to;
+  if (reduceMotion.matches || !isFinite(from) || from === to){ el.textContent = fmt(to); return; }
+  const t0 = performance.now(), dur = 380;
+  const step = t => { const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+function renderHero(m){
+  const s = state, p = s.people, mid = p.mid, el = $('#hero');
+  if (!mid){
+    el.classList.add('empty-state');
+    el.innerHTML = `<p class="lab">赤字にならない参加費</p><p class="big">「予算を作る」の5で、来そうな人数を入れてください</p><div class="start"><button type="button" class="btn btn-pri" data-go-tab="budget" data-focus="pMid">人数を入れる</button></div>`;
+    lastHero = null; return;
+  }
+  const mp = m.minPrice(mid), x = m.at(0, mid);
+  if (mp === null){ el.classList.add('empty-state'); el.innerHTML = `<p class="lab">赤字にならない参加費</p><p class="big">参加費を払う人がいない設定です</p><p class="note">欠席が100%になっていないか見てください</p>`; return; }
+  el.classList.remove('empty-state');
+  const lo = p.low ? m.minPrice(p.low) : null, hi = p.high ? m.minPrice(p.high) : null;
+  el.innerHTML = `<p class="lab">赤字にならない参加費（予想の人数のとき）</p><p class="big"><span class="n">${fmt(mp)}</span><small>円〜</small></p><p class="note">申込${mid}人（当日${x.att}人）を予想したとき</p>
+    ${lo != null || hi != null ? `<p class="mini-mp">${lo != null ? `<span>少なめ（${p.low}人）なら <b>${yen(lo)}〜</b></span>` : ''}${hi != null ? `<span>多め（${p.high}人）なら <b>${yen(hi)}〜</b></span>` : ''}</p>` : ''}
+    <div class="foot">${s.price === mp ? `<span>参加費はこの金額になっています</span>` : `<span>${s.price ? `いまの参加費は <b class="num">${yen(s.price)}</b>` : '参加費はまだ決めていません'}</span><button type="button" class="btn btn-pri" data-use-mp="${mp}">この金額を参加費にする</button>`}</div>`;
+  const n = el.querySelector('.n'); n.dataset.v = lastHero ?? mp; animateNum(n, mp); lastHero = mp;
+}
+$('#hero').addEventListener('click', e => {
+  const u = e.target.closest('[data-use-mp]');
+  if (u){ state.price = Number(u.dataset.useMp); fillInputs(); syncPlay(); changed(true); toast(`参加費を${yen(state.price)}にしました`); }
+});
+// 「直す」ボタン：入力のところへ飛んで、その欄を光らせる
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-go-tab]'); if (!g) return;
+  showTab(g.dataset.goTab);
+  const f = g.dataset.focus && document.getElementById(g.dataset.focus);
+  if (!f) return;
+  setTimeout(() => {
+    const box = f.closest('.card') || f;
+    const y = box.getBoundingClientRect().top + window.scrollY - ($('#barTop').offsetHeight + 12);
+    window.scrollTo({ top: y, behavior: reduceMotion.matches ? 'auto' : 'smooth' });
+    f.focus({ preventScroll: true });
+    box.classList.remove('flash'); void box.offsetWidth; box.classList.add('flash');
+  }, 60);
+});
+const goBtn = (focus, label) => `<button type="button" class="go-btn" data-go-tab="budget" data-focus="${focus}">${label} →</button>`;
+// いちばん上の「結論」：これだけ読めば分かる1文
+function renderVerdict(m){
+  const s = state, mid = s.people.mid, el = $('#verdict');
+  const set = (cls, ic, title, text, num) => { el.className = 'verdict' + (cls ? ' ' + cls : ''); el.innerHTML = `<span class="ic" aria-hidden="true">${ic}</span><div><b>${title}</b>${num ? `<span class="vnum">${num}</span>` : ''}<p>${text}</p></div>`; };
+  if (!mid || !s.price){ set('', '?', '参加費と来そうな人数を入れると、ここに結論が出ます', '「予算を作る」の1と5に入れてください。'); return; }
+  const x = m.at(s.price, mid), be = m.breakEven(s.price);
+  if (x.profit >= -0.5){
+    set('ok', '✓', 'この予算なら黒字です', `参加費${yen(s.price)}・申込${mid}人のとき。${be != null ? `申込${be}人から赤字になりません。` : ''}`, plText(x.profit));
+  } else {
+    const mp = m.minPrice(mid);
+    set('ng', '!', 'このままだと赤字です', `${mp != null ? `参加費を${yen(mp)}にするか、` : ''}${be != null ? `申込を${be}人にすると赤字になりません。` : '人数をふやしても黒字になりません。'}「調整を考える」で試せます。`, plText(x.profit));
+  }
+}
+function renderScen(m){
+  const s = state, box = $('#scen');
+  $('#scenTitle').textContent = s.price ? `参加費 ${yen(s.price)} のときの収支` : '参加費を決めたときの収支';
+  const sc = [['少なめ', s.people.low], ['予想', s.people.mid], ['多め', s.people.high]].filter(c => c[1] > 0);
+  if (!s.price){ box.innerHTML = '<p class="empty">参加費を入れると出ます。上の「この金額を参加費にする」でも入ります。</p>'; return; }
+  if (!sc.length){ box.innerHTML = '<p class="empty">来そうな人数を入れると出ます。</p>'; return; }
+  box.innerHTML = sc.map(([l, n]) => { const x = m.at(s.price, n); return `<div><span>${l}：申込${n}人<small>当日来るのは約${x.att}人</small></span><span>${pl(x.profit)}</span></div>`; }).join('')
+    + `<p class="go-row">${goBtn('pLow', '人数の見込みを直す')}${goBtn('price', '参加費を直す')}</p>`;
+}
+function renderBE(m){
+  const s = state, mid = s.people.mid, price = s.price, cap = s.capacity;
+  const box = $('#beBody'), chip = $('#beChip');
+  if (!price){ chip.innerHTML = ''; box.innerHTML = '<p class="empty">参加費を入れると、何人来れば黒字かが出ます。</p>'; return; }
+  const be = m.breakEven(price);
+  if (be === null){ chip.innerHTML = '<span class="chip minus">黒字になりません</span>'; box.innerHTML = '<p class="be-text">この参加費では、人数が増えても赤字のままです。1人あたりにかかるお金が、1人から入るお金より多くなっています。</p>'; return; }
+  const att = Math.round(be * (1 - m.a));
+  let word = '', cls = 'even';
+  if (mid){
+    const margin = mid - be;
+    if (margin < 0){ word = '予想では赤字'; cls = 'minus'; }
+    else if (s.safeMargin){ word = margin < s.safeMargin ? '余裕 少なめ' : margin < s.safeMargin * 2 ? '余裕あり' : '余裕 たっぷり'; cls = margin < s.safeMargin ? 'even' : 'plus'; }
+    else { word = CONFIG.marginWords.find(w => margin / mid <= w.upTo).word; cls = 'plus'; }
+  }
+  chip.innerHTML = word ? `<span class="chip ${cls}">${word}</span>` : '';
+  const maxN = Math.max(cap, mid, be, s.people.high) * 1.08 || 1;
+  const pct = n => clamp(n / maxN * 100, 0, 100);
+  const parts = [];
+  if (mid) parts.push(mid >= be ? `予想より<b class="num">${mid - be}人</b>少なくても赤字になりません。` : `予想の人数では、あと<b class="num">${be - mid}人</b>たりません。`);
+  if (cap) parts.push(be > cap ? `会場の定員（${cap}人）をこえないと黒字になりません。` : `定員の<b class="num">${Math.round(be / cap * 100)}%</b>が埋まれば黒字です。`);
+  box.innerHTML = `<p class="be-num">申込${be}人<small>（当日${att}人）</small></p>
+    <div class="track" aria-hidden="true">
+      <div class="bar neg" style="width:${pct(be)}%"></div><div class="bar pos" style="left:${pct(be)}%"></div>
+      <div class="mark" style="left:${pct(be)}%"></div>
+      ${mid ? `<div class="me" style="left:${pct(mid)}%"></div>` : ''}
+      ${cap ? `<div class="mark" style="left:${pct(cap)}%;background:var(--soft)"></div>` : ''}
+    </div>
+    <div class="track-labels"><span>0人</span><span>黒字になる人数 <b>${be}</b>${mid ? ` ・ 予想 <b>${mid}</b>` : ''}${cap ? ` ・ 定員 <b>${cap}</b>` : ''}</span></div>
+    <p class="be-text">${parts.join('')}</p>
+    <p class="go-row">${goBtn('safeMargin', '安心できる余裕の人数を決める')}${goBtn('capacity', '定員を直す')}</p>`;
+}
+function renderMax(m){
+  const s = state, box = $('#maxBox'), mid = s.people.mid;
+  if (!s.price || !mid){ box.innerHTML = '<p class="empty">参加費と予想の人数を入れると出ます。</p>'; return; }
+  const fm = Math.floor(m.maxFixed(s.price, mid) / 100) * 100, diff = fm - m.F;
+  box.innerHTML = `<div class="fix-list">
+    <div><span>人数に関係ないお金（会場費・景品など）の上限</span><b>${yen(Math.max(0, fm))}</b></div>
+    <div><span>いま入れている合計</span><b>${yen(m.F)}</b></div>
+    <div><span>${diff >= 0 ? 'あと使えるお金' : 'へらす必要があるお金'}</span><span class="pl ${diff >= 0 ? 'plus' : 'minus'}">${diff >= 0 ? '▲ ' : '▼ '}${yen(Math.abs(diff))}</span></div></div>
+    <p class="go-row">${goBtn('fixedCard', 'かかるお金を直す')}</p>`;
+}
+
+/* =====================================================================
+   グラフ
+   ===================================================================== */
+function niceStep(range, count){ const raw = range / count, mag = Math.pow(10, Math.floor(Math.log10(raw || 1))), r = raw / mag; return (r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10) * mag; }
+const man = v => { const a = Math.abs(v); const s = a >= 10000 ? (a / 10000).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '万' : fmt(a); return (v > 0 ? '+' : v < 0 ? '−' : '') + s; };
+function chartSVG(m, o, W, H){
+  // o: { price, F, xMax, marks:[{n,label}], now, id }
+  const L = 46, R = 10, T = 14, B = 26, iw = Math.max(60, W - L - R), ih = H - T - B;
+  const step = Math.max(1, Math.round(o.xMax / 120));
+  const pts = []; for (let n = 0; n <= o.xMax; n += step) pts.push([n, m.at(o.price, n, o.F).profit]);
+  if (pts[pts.length - 1][0] !== o.xMax) pts.push([o.xMax, m.at(o.price, o.xMax, o.F).profit]);
+  let lo = Math.min(0, ...pts.map(p => p[1])), hi = Math.max(0, ...pts.map(p => p[1]));
+  if (hi === lo) hi = lo + 10000;
+  const ys = niceStep(hi - lo, 4); lo = Math.floor(lo / ys) * ys; hi = Math.ceil(hi / ys) * ys;
+  const X = n => L + n / o.xMax * iw, Y = v => T + (hi - v) / (hi - lo) * ih, y0 = Y(0);
+  let g = '';
+  for (let v = lo; v <= hi + 1e-6; v += ys) g += `<line x1="${L}" x2="${L + iw}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v === 0 ? '0' : man(v)}</text>`;
+  const xs = niceStep(o.xMax, W < 420 ? 4 : 6);
+  for (let n = 0; n <= o.xMax + 1e-6; n += xs) g += `<text x="${X(n)}" y="${H - 6}" text-anchor="${X(n) > L + iw - 16 ? 'end' : 'middle'}">${n}人</text>`;
+  // 黒字（実線）と赤字（点線）に分ける。0円をまたぐところで区切る
+  const segs = []; let cur = null;
+  for (let i = 0; i < pts.length; i++){
+    const [n, v] = pts[i], sign = v >= 0 ? 1 : -1;
+    if (!cur){ cur = { sign, pts: [[n, v]] }; continue; }
+    if (sign !== cur.sign){
+      const [n0, v0] = pts[i - 1], t = v0 / (v0 - v), nc = n0 + (n - n0) * t;
+      cur.pts.push([nc, 0]); segs.push(cur); cur = { sign, pts: [[nc, 0], [n, v]] };
+    } else cur.pts.push([n, v]);
+  }
+  if (cur) segs.push(cur);
+  const id = o.id || 'c';
+  let lines = `<defs><pattern id="hatch-${id}" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="var(--minus)" stroke-width="1.2" opacity=".45"/></pattern></defs>`;
+  segs.forEach(sg => {
+    const d = sg.pts.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('');
+    if (sg.sign < 0){
+      lines += `<path d="${d}L${X(sg.pts[sg.pts.length - 1][0]).toFixed(1)},${y0}L${X(sg.pts[0][0]).toFixed(1)},${y0}Z" fill="url(#hatch-${id})"/>`;
+      lines += `<path d="${d}" fill="none" stroke="var(--minus)" stroke-width="3" stroke-dasharray="7 5" stroke-linecap="round"/>`;
+    } else {
+      lines += `<path d="${d}L${X(sg.pts[sg.pts.length - 1][0]).toFixed(1)},${y0}L${X(sg.pts[0][0]).toFixed(1)},${y0}Z" fill="var(--plus-t)"/>`;
+      lines += `<path d="${d}" fill="none" stroke="var(--plus)" stroke-width="3" stroke-linejoin="round"/>`;
+    }
+  });
+  lines += `<line x1="${L}" x2="${L + iw}" y1="${y0}" y2="${y0}" stroke="var(--soft)" stroke-width="1.2"/>`;
+  let marks = '';
+  (o.marks || []).filter(k => k.n > 0 && k.n <= o.xMax).forEach((k, i) => {
+    const v = m.at(o.price, k.n, o.F).profit, x = X(k.n), y = Y(v), up = v >= 0;
+    marks += `<line x1="${x}" x2="${x}" y1="${y}" y2="${T + ih}" stroke="var(--soft)" stroke-dasharray="2 3"/><circle cx="${x}" cy="${y}" r="6" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/><text class="lbl" x="${x}" y="${up ? y - 11 : y + 20}" text-anchor="middle">${k.label}</text>`;
+  });
+  const be = m.breakEven(o.price, o.F);
+  if (be !== null && be > 0 && be <= o.xMax){
+    const x = X(be), right = x < L + iw * 0.6;
+    marks += `<circle cx="${x}" cy="${y0}" r="7" fill="var(--minus)" stroke="var(--card)" stroke-width="2"/><text class="lbl" x="${right ? x + 10 : x - 10}" y="${y0 + (y0 > T + ih - 24 ? -10 : 20)}" text-anchor="${right ? 'start' : 'end'}">${be}人で赤字なし</text>`;
+  }
+  if (o.now != null && o.now >= 0 && o.now <= o.xMax){
+    const v = m.at(o.price, o.now, o.F).profit;
+    marks += `<circle cx="${X(o.now)}" cy="${Y(v)}" r="8" fill="var(--pri)" stroke="var(--card)" stroke-width="3"/>`;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="申込人数ごとの収支のグラフ。${be === null ? 'この条件では黒字になりません' : be + '人から赤字になりません'}">${g}${lines}${marks}</svg>`;
+}
+function drawInto(el, opts){
+  const W = Math.max(280, Math.round(el.clientWidth)), H = Math.round(el.clientHeight) || 250;
+  el.innerHTML = chartSVG(model(opts.s || state), opts, W, H);
+}
+
+const chartOpts = {};
+function chartFor(id){ const el = $('#' + id); if (chartOpts[id] && el.clientWidth) drawInto(el, chartOpts[id]); }
+function drawCharts(){ ['chartCheck', 'chart'].forEach(chartFor); }
+const chartRO = new ResizeObserver(drawCharts);
+['chartCheck', 'chart'].forEach(id => chartRO.observe($('#' + id)));
+function xMaxFor(extra = 0){
+  const p = state.people;
+  return Math.max(20, Math.ceil(Math.max(p.high * 1.25, state.capacity * 1.1, p.mid * 1.5, extra * 1.1, 20) / 10) * 10);
+}
+function renderCheckChart(m){
+  const p = state.people, be = state.price ? m.breakEven(state.price) : 0;
+  chartOpts.chartCheck = { s: state, price: state.price, F: m.F, xMax: xMaxFor(be || 0), id: 'ck', marks: [{ n: p.low, label: '少なめ' }, { n: p.mid, label: '予想' }, { n: p.high, label: '多め' }] };
+  chartFor('chartCheck');
+}
+
+/* =====================================================================
+   調整を考える（つまみ）：予算とは別に持つ
+   ===================================================================== */
+let play = null, playDirty = false;
+function syncPlay(){ play = { price: state.price, people: state.people.mid, venue: venueTotal(state) }; playDirty = false; }
+function playF(m){ return m.F - venueTotal(state) + (play.venue ?? 0); }
+function sliderMax(){
+  const p = state.people;
+  return {
+    price: Math.max(5000, Math.ceil(state.price * 2 / 1000) * 1000),
+    people: Math.max(100, Math.ceil(Math.max(p.high, state.capacity, p.mid) * 1.5 / 10) * 10),
+    venue: Math.max(100000, Math.ceil(venueTotal(state) * 2 / 10000) * 10000),
+  };
+}
+function renderSliders(){
+  const mx = sliderMax();
+  const defs = [
+    { k: 'price', label: '参加費', min: 0, max: mx.price, step: 100, unit: '円' },
+    { k: 'people', label: '申込の人数', min: 0, max: mx.people, step: 1, unit: '人' },
+  ];
+  if (hasVenue(state)) defs.push({ k: 'venue', label: '会場費', min: 0, max: mx.venue, step: 1000, unit: '円' });
+  $('#sliders').innerHTML = defs.map(d => `
+    <div class="slider">
+      <div class="row"><label for="sl-${d.k}">${d.label}</label><output for="sl-${d.k}" id="out-${d.k}"></output></div>
+      <input type="range" id="sl-${d.k}" data-k="${d.k}" min="${d.min}" max="${d.max}" step="${d.step}" value="${play[d.k]}">
+      <div class="ends"><span>${d.min.toLocaleString('ja-JP')}${d.unit}</span><span>${d.max.toLocaleString('ja-JP')}${d.unit}</span></div>
+    </div>`).join('') + (hasVenue(state) ? '' : '<p class="sub">「かかるお金」に費目「会場費」の項目があると、会場費のつまみも出ます。</p>');
+  updateOutputs();
+}
+function updateOutputs(){
+  const base = { price: state.price, people: state.people.mid, venue: venueTotal(state) };
+  [['price', '円'], ['people', '人'], ['venue', '円']].forEach(([k, u]) => {
+    const o = $('#out-' + k); if (!o) return;
+    const d = play[k] - base[k];
+    o.innerHTML = `${fmt(play[k])}${u}${d ? `<small>（${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}${u}）</small>` : ''}`;
+  });
+}
+$('#sliders').addEventListener('input', e => {
+  const k = e.target.dataset.k; if (!k) return;
+  play[k] = Number(e.target.value); playDirty = true;
+  updateOutputs(); renderPlay(model(state)); renderFix(model(state));
+});
+$('#playReset').addEventListener('click', () => { syncPlay(); renderSliders(); const m = model(state); renderPlay(m); renderFix(m); });
+$('#playApply').addEventListener('click', async () => {
+  const vt = venueTotal(state), parts = [];
+  if (play.price !== state.price) parts.push(`参加費を${yen(play.price)}`);
+  if (play.people !== state.people.mid) parts.push(`予想の申込を${play.people}人`);
+  if (hasVenue(state) && play.venue !== vt) parts.push(`会場費を${yen(play.venue)}`);
+  if (!parts.length){ toast('予算と同じです'); return; }
+  if (!await ask(`${parts.join('、')}にして、予算を書きかえます。よろしいですか？`, '書きかえる')) return;
+  state.price = play.price; state.people.mid = play.people;
+  if (hasVenue(state) && play.venue !== vt){
+    const rows = state.fixed.filter(f => f.cat === '会場費');
+    if (vt > 0) rows.forEach(f => { f.amount = Math.round(f.amount * play.venue / vt); if (f.subs) delete f.subs; });
+    else rows[0].amount = play.venue;
+    const diff = play.venue - venueTotal(state); if (diff) rows[0].amount += diff;
+  }
+  fillInputs(); syncPlay(); changed(true); toast('予算を書きかえました');
+});
+function renderPlay(m){
+  const Fx = playF(m), p = state.people;
+  chartOpts.chart = { s: state, price: play.price, F: Fx, xMax: xMaxFor(play.people), now: play.people, id: 'main',
+    marks: [{ n: p.low, label: '少なめ' }, { n: p.mid, label: '予想' }, { n: p.high, label: '多め' }] };
+  chartFor('chart');
+  const x = m.at(play.price, play.people, Fx), be = m.breakEven(play.price, Fx);
+  $('#prLabel').textContent = `申込${play.people}人・参加費${yen(play.price)}の収支`;
+  $('#prProfit').innerHTML = pl(x.profit, false);
+  $('#prBe').textContent = be === null ? '黒字になりません' : `申込${be}人〜`;
+  const base = { price: state.price, people: state.people.mid, venue: venueTotal(state) };
+  const diff = ['price', 'people', 'venue'].some(k => play[k] !== base[k]);
+  $('#playChanged').textContent = diff ? 'いまは試しの数字です。「この条件を予算に入れる」で反映できます' : '';
+}
+// 黒字にするには／いまの余裕（どれか1つを変えるなら、いくら・何人か。計算だけ）
+function renderFix(m){
+  const box = $('#fixBox'), Fx = playF(m), n = play.people, price = play.price;
+  if (!n){ $('#fixTitle').textContent = '黒字にするには'; box.innerHTML = '<p class="empty">申込の人数を入れると出ます。</p>'; return; }
+  const x = m.at(price, n, Fx), mp = m.minPrice(n, Fx), be = m.breakEven(price, Fx);
+  const rows = [];
+  if (x.profit < -0.5){
+    $('#fixTitle').textContent = '黒字にするには'; $('#fixSub').textContent = `いまの条件だと ${plText(x.profit)}。どれか1つを変えるとしたら`;
+    if (mp != null) rows.push(['参加費を上げる', `あと${yen(mp - price)}（${yen(mp)}に）`]);
+    rows.push(['申込をふやす', be == null ? '人数をふやしても黒字になりません' : `あと${be - n}人（${be}人に）`]);
+    rows.push(['人数に関係ないお金をへらす', `${yen(Math.ceil(-x.profit / (1 + m.r) / 100) * 100)}へらす`]);
+  } else {
+    $('#fixTitle').textContent = 'いまの余裕'; $('#fixSub').textContent = `いまの条件だと ${plText(x.profit)}。どれか1つがここまで変わっても、赤字になりません`;
+    if (mp != null) rows.push(['参加費は', mp >= price ? '下げる余裕はありません' : `${yen(mp)}まで下げられる（あと${yen(price - mp)}）`]);
+    rows.push(['申込は', be == null ? '—' : be >= n ? '減る余裕はありません' : `${be}人まで減っても大丈夫（あと${n - be}人）`]);
+    rows.push(['人数に関係ないお金は', `あと${yen(Math.floor(x.profit / (1 + m.r) / 100) * 100)}まで増やせる`]);
+  }
+  box.innerHTML = rows.map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('');
+}
+function renderSens(m){
+  const s = state, mid = s.people.mid, box = $('#sens');
+  if (!mid || !s.price){ box.innerHTML = '<p class="empty">参加費と予想の人数を入れると出ます。</p>'; return; }
+  const base = m.at(s.price, mid).profit;
+  const items = [
+    { t: '参加費が100円かわると', v: Math.abs(m.at(s.price + 100, mid).profit - base) },
+    { t: '申込が1人かわると', v: Math.abs(m.at(s.price, mid + 1).profit - base) },
+    { t: '人数に関係ないお金が1万円かわると', v: Math.abs(m.at(s.price, mid, m.F + 10000).profit - base) },
+  ].sort((a, b) => b.v - a.v);
+  const top = items[0].v || 1;
+  box.innerHTML = items.map(i => `<div><p class="r"><span>${i.t}</span><b>±${yen(i.v)}</b></p><p class="g"><i style="width:${(i.v / top * 100).toFixed(1)}%"></i></p></div>`).join('');
+}
+
+/* =====================================================================
+   くわしい表・内訳
+   ===================================================================== */
+function priceList(m, s){
+  const ppl = s.people.mid || s.people.low || s.people.high;
+  const mp = ppl ? m.minPrice(ppl) : null, st = CONFIG.tableStep;
+  const base = s.price || mp || 2000;
+  const set = new Set();
+  for (let k = -3; k <= 3; k++){ const v = Math.round(base / st) * st + k * st; if (v > 0) set.add(v); }
+  if (s.price) set.add(s.price);
+  if (mp) set.add(mp);
+  return [...set].sort((a, b) => a - b);
+}
+function priceTable(m, s){
+  const scen = [['少なめ', s.people.low], ['予想', s.people.mid], ['多め', s.people.high]].filter(c => c[1] > 0);
+  if (!scen.length) return '<p class="empty">人数の見込みを入れると出ます。</p>';
+  const mp = s.people.mid ? m.minPrice(s.people.mid) : null;
+  return `<table class="compare"><thead><tr><th scope="col">参加費</th>${scen.map(([l, n]) => `<th scope="col">${l}（${n}人）</th>`).join('')}</tr></thead><tbody>
+    ${priceList(m, s).map(p => `<tr${p === s.price ? ' class="sel"' : ''}><th scope="row" class="num">${yen(p)}${p === s.price ? ' <span class="chip even">決めた金額</span>' : p === mp ? ' <span class="chip even">赤字なしの線</span>' : ''}</th>${scen.map(([, n]) => `<td>${pl(m.at(p, n).profit)}</td>`).join('')}</tr>`).join('')}
+  </tbody></table>`;
+}
+function costParts(m, s){
+  const n = s.people.mid, x = m.at(s.price, n);
+  const parts = s.fixed.filter(f => f.amount > 0).map(f => ({ name: f.name || f.cat, amount: f.amount }));
+  s.perPerson.filter(f => f.amount > 0).forEach(f => parts.push({ name: `${f.name || f.cat}（1人${yen(f.amount)}×${x.att}人）`, amount: f.amount * x.att }));
+  if (x.fee > 0) parts.push({ name: `決済手数料（${s.feeRate}%）`, amount: x.fee });
+  if (x.reserve > 0) parts.push({ name: `予備費（${s.reserveRate}%）`, amount: x.reserve });
+  return { parts, total: parts.reduce((t, p) => t + p.amount, 0), x };
+}
+function breakdownHTML(m, s){
+  const { parts, total } = costParts(m, s);
+  if (!total) return '<p class="empty" style="margin-top:8px">かかるお金を入れると出ます。</p>';
+  const C = CONFIG.breakdownColors;
+  return `<div class="band" role="img" aria-label="かかるお金の内訳。下の一覧と同じ内容です">${parts.map((p, i) => `<span style="width:${(p.amount / total * 100).toFixed(2)}%;background:${C[i % C.length]}"></span>`).join('')}</div>
+    <ul class="legend-list">${parts.map((p, i) => `<li><i style="background:${C[i % C.length]}"></i><span>${esc(p.name)}</span><span class="a">${yen(p.amount)}</span><span class="p">${Math.round(p.amount / total * 100)}%</span></li>`).join('')}
+    <li><i></i><b>合計</b><span class="a">${yen(total)}</span><span class="p"></span></li></ul>`;
+}
+
+
+
+/* =====================================================================
+   比べる・まとめる
+   ===================================================================== */
+/* ---------- 会計ブックに予算を送る ---------- */
+function budgetRows(m, s){
+  const n = s.people.mid, x = m.at(s.price, n), by = {};
+  CONFIG.categories.forEach(c => by[c] = { amount: 0, notes: [] });
+  const add = (cat, amount, note) => { if (!(amount > 0)) return; const k = fixCat(cat); const b = by[k] || (by[k] = { amount: 0, notes: [] }); b.amount += amount; if (note) b.notes.push(note); };
+  s.fixed.forEach(f => add(f.cat, f.amount, f.name && f.name !== f.cat ? `${f.name} ${fmt(f.amount)}円` : ''));
+  if (n > 0) s.perPerson.forEach(f => add(f.cat, f.amount * x.att, `${f.name || '1人ごとのお金'} 1人${fmt(f.amount)}円×${x.att}人`));
+  if (x.fee > 0) add(CONFIG.feeCategory, x.fee, `決済手数料 ${s.feeRate}%`);
+  if (s.budgetWithReserve && x.reserve > 0) add(CONFIG.feeCategory, x.reserve, `予備費 ${s.reserveRate}%`);
+  // 一覧の費目を先に、自分で入れた費目をそのあとに
+  const order = [...CONFIG.categories, ...Object.keys(by).filter(c => !CONFIG.categories.includes(c))];
+  return order.filter(c => by[c].amount > 0).map(c => ({ cat: c, amount: Math.round(by[c].amount), memo: by[c].notes.join('、') }));
+}
+function renderBudget(m){
+  const rows = budgetRows(m, state), total = rows.reduce((t, r) => t + r.amount, 0);
+  $('#copyBudget').disabled = !rows.length;
+  $('#budgetSum').textContent = rows.length ? `${rows.length}つの費目・合計${yen(total)}` : 'かかるお金を入れると出ます';
+  $('#budgetBox').innerHTML = rows.length ? `<table><thead><tr><th scope="col">費目</th><th scope="col">予算額</th><th scope="col" style="text-align:left">メモ</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><th scope="row">${esc(r.cat)}</th><td class="num">${yen(r.amount)}</td><td style="text-align:left;font-size:12px;color:var(--soft)">${esc(r.memo) || '—'}</td></tr>`).join('')}
+    <tr><th scope="row">合計</th><td class="num"><b>${yen(total)}</b></td><td></td></tr></tbody></table>` : '';
+}
+async function copyText(text){
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* 下の方法を試す */ }
+  const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } ta.remove(); return ok;
+}
+
+function renderBudget(m){
+  const rows = budgetRows(m, state), total = rows.reduce((t, r) => t + r.amount, 0);
+  $('#budgetSum').textContent = rows.length ? `${rows.length}つの費目・合計${yen(total)}` : 'かかるお金を入れると出ます';
+  $('#budgetBox').innerHTML = rows.length ? `<table><thead><tr><th scope="col">費目</th><th scope="col">予算額</th><th scope="col" style="text-align:left">メモ</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><th scope="row">${esc(r.cat)}</th><td class="num">${yen(r.amount)}</td><td style="text-align:left;font-size:12px;color:var(--soft)">${esc(r.memo) || '—'}</td></tr>`).join('')}
+    <tr><th scope="row">合計</th><td class="num"><b>${yen(total)}</b></td><td></td></tr></tbody></table>` : '';
+}
+$('#budgetEventId').addEventListener('input', e => { state.budgetEventId = e.target.value.trim(); save(); });
+$('#budgetWithReserve').addEventListener('change', e => { state.budgetWithReserve = e.target.checked; changed(); });
+$('#copyBudget').addEventListener('click', async () => {
+  const rows = budgetRows(model(state), state);
+  if (!rows.length){ toast('送る予算がありません。「予算を作る」でかかるお金を入れてください'); return; }
+  const clean = v => String(v).replace(/[\t\r\n]+/g, ' ');
+  const tsv = rows.map(r => [state.budgetEventId, r.cat, r.amount, r.memo].map(clean).join('\t')).join('\n');
+  if (await copyText(tsv)) toast(`予算（${rows.length}行）をコピーしました。会計ブックの「予算」シートのA列の空いている行に貼ってください`);
+  else toast('コピーできませんでした。ブラウザの設定を確かめてください');
+});
+
+/* ---------- 案を並べる ---------- */
+function planSummary(s){
+  const m = model(s), mid = s.people.mid;
+  return { F: m.F, mid, price: s.price, mp: mid ? m.minPrice(mid) : null, be: s.price ? m.breakEven(s.price) : null, profit: mid && s.price ? m.at(s.price, mid).profit : null };
+}
+function plansTable(){
+  const cols = [{ name: 'いまの予算', s: state, cur: true }].concat(ev.plans.map(p => ({ name: p.name, s: p.state, id: p.id })));
+  const sums = cols.map(c => planSummary(c.s));
+  const row = (label, fn) => `<tr><th scope="row">${label}</th>${sums.map(fn).map(v => `<td>${v}</td>`).join('')}</tr>`;
+  return `<table class="compare"><thead><tr><th scope="col"></th>${cols.map(c => `<th scope="col">${esc(c.name)}</th>`).join('')}</tr></thead><tbody>
+    ${row('人数に関係ないお金', s => yen(s.F))}
+    ${row('予想の申込', s => s.mid ? s.mid + '人' : '—')}
+    ${row('参加費', s => s.price ? yen(s.price) : '—')}
+    ${row('赤字にならない参加費', s => s.mp === null ? '—' : yen(s.mp) + '〜')}
+    ${row('黒字になる人数', s => s.be === null ? '—' : s.be + '人〜')}
+    ${row('予想の収支', s => s.profit === null ? '—' : pl(s.profit, false))}
+    <tr data-actions><th scope="row"></th>${cols.map(c => c.cur ? '<td></td>' : `<td><div class="btn-row" style="justify-content:flex-end"><button type="button" class="btn" data-open-plan="${c.id}">開く</button><button type="button" class="btn" data-del-plan="${c.id}">消す</button></div></td>`).join('')}</tr>
+    </tbody></table>`;
+}
+function renderPlans(){
+  const full = ev.plans.length >= CONFIG.maxPlans;
+  $('#savePlan').disabled = full;
+  if (full) $('#planMsg').textContent = `案は${CONFIG.maxPlans}つまでです。いらない案を消してから足してください。`;
+  $('#plansBox').innerHTML = ev.plans.length ? plansTable() : '<p class="empty">まだ案はありません。いまの予算に名前を付けて「案にする」と、ここに並びます。</p>';
+}
+$('#savePlan').addEventListener('click', () => {
+  if (ev.plans.length >= CONFIG.maxPlans) return;
+  const name = $('#planName').value.trim() || `案${ev.plans.length + 1}`;
+  ev.plans.push({ id: uid(), name, state: clone(state) });
+  $('#planName').value = ''; $('#planMsg').textContent = `「${name}」を案にしました。`;
+  renderPlans(); save();
+});
+$('#plansBox').addEventListener('click', async e => {
+  const op = e.target.closest('[data-open-plan]'), del = e.target.closest('[data-del-plan]');
+  if (op){
+    const p = ev.plans.find(x => x.id === op.dataset.openPlan);
+    if (p && await ask(`「${p.name}」を開きます。いまの予算は置きかわります（案はそのまま残ります）。`, '開く')){
+      ev.state = state = normalize(clone(p.state)); fillInputs(); syncPlay(); changed(true); showTab('check');
+    }
+  }
+  if (del){
+    const p = ev.plans.find(x => x.id === del.dataset.delPlan);
+    if (p && await ask(`「${p.name}」を消します。よろしいですか？`, '消す')){ ev.plans = ev.plans.filter(x => x.id !== p.id); $('#planMsg').textContent = ''; renderPlans(); save(); }
+  }
+});
+
+/* ---------- 前のイベントと比べる ---------- */
+let cmpId = '';
+function renderCompare(m){
+  const box = $('#cmpBox'), others = store.events.filter(e => e.id !== ev.id);
+  if (!others.length){ box.innerHTML = '<p class="empty">ほかのイベントがまだありません。イベントの一覧で前のイベントを作って、実際の数字を入れておくと比べられます。</p>'; return; }
+  if (!others.find(e => e.id === cmpId)) cmpId = (others.find(e => e.actual) || others[0]).id;
+  const o = others.find(e => e.id === cmpId), a = o.actual, om = model(o.state), omid = o.state.people.mid;
+  const ox = omid ? om.at(o.state.price, omid) : null;
+  const L = a ? { tag: '実際', people: a.people, att: a.attended, price: o.state.price, income: a.income, cost: a.cost }
+              : { tag: '見込み', people: omid, att: ox?.att, price: o.state.price, income: ox?.income, cost: ox?.cost };
+  const s = state, mid = s.people.mid, x = mid ? m.at(s.price, mid) : null;
+  const per = (c, n) => c && n ? yen(c / n) : '—';
+  const row = (label, l, r) => `<tr><th scope="row">${label}</th><td>${l}</td><td>${r}</td></tr>`;
+  const lc = a?.byCat || planByCat(o.state), rc = planByCat(s);
+  const cats = [...new Set([...Object.keys(lc), ...Object.keys(rc)])].filter(c => (lc[c] || 0) > 0 || (rc[c] || 0) > 0);
+  box.innerHTML = `<div class="cmp-pick"><label for="cmpSel" class="sr-only">比べるイベント</label><select id="cmpSel" style="flex:1 1 200px">${others.map(e => `<option value="${e.id}"${e.id === o.id ? ' selected' : ''}>${esc(evName(e))}${e.actual ? '（実際の数字あり）' : ''}</option>`).join('')}</select></div>
+    <div class="scroll"><table class="compare"><thead><tr><th scope="col"></th><th scope="col">${esc(evName(o))}（${L.tag}）</th><th scope="col">このイベント（見込み）</th></tr></thead><tbody>
+    ${row('申込', L.people ? L.people + '人' : '—', mid ? mid + '人' : '—')}
+    ${row('来た人', L.att ? L.att + '人' : '—', x ? '約' + x.att + '人' : '—')}
+    ${row('参加費', L.price ? yen(L.price) : '—', s.price ? yen(s.price) : '—')}
+    ${row('収入', L.income != null ? yen(L.income) : '—', x ? yen(x.income) : '—')}
+    ${row('支出', L.cost != null ? yen(L.cost) : '—', x ? yen(x.cost) : '—')}
+    ${row('1人あたりの支出', per(L.cost, L.att), x ? per(x.cost, x.att) : '—')}
+    ${row('収支', L.income != null && L.cost != null ? pl(L.income - L.cost, false) : '—', x ? pl(x.profit, false) : '—')}
+    </tbody></table></div>
+    ${cats.length ? `<h3 style="font-size:14px;margin:14px 0 4px">費目ごと</h3><div class="scroll"><table class="compare"><thead><tr><th scope="col">費目</th><th scope="col">${esc(evName(o))}（${a?.byCat ? '実際' : '見込み'}）</th><th scope="col">このイベント</th><th scope="col">差</th></tr></thead><tbody>
+      ${cats.map(c => { const d = (rc[c] || 0) - (lc[c] || 0); return `<tr><th scope="row">${esc(c)}</th><td>${lc[c] ? yen(lc[c]) : '—'}</td><td>${rc[c] ? yen(rc[c]) : '—'}</td><td>${d === 0 ? '同じ' : `${d > 0 ? '＋' : '−'}${yen(Math.abs(d))}`}</td></tr>`; }).join('')}
+      </tbody></table></div><p class="sub" style="margin-top:6px">このイベントは、予備費・手数料を除いた見込みです。</p>` : ''}`;
+}
+$('#cmpBox').addEventListener('change', e => { if (e.target.id === 'cmpSel'){ cmpId = e.target.value; renderCompare(model(state)); } });
+
+/* ---------- このイベントの実際の数字 ---------- */
+function parseCSV(text){
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++){
+    const c = text[i];
+    if (q){ if (c === '"'){ if (text[i + 1] === '"'){ f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true; else if (c === ','){ row.push(f); f = ''; }
+    else if (c === '\n'){ row.push(f); rows.push(row); row = []; f = ''; } else if (c !== '\r') f += c;
+  }
+  if (f !== '' || row.length){ row.push(f); rows.push(row); }
+  return rows;
+}
+
+function fillActual(){
+  const a = ev?.actual;
+  $$('[data-actual]').forEach(el => { const v = a?.[el.dataset.actual]; el.value = v ? fmt(v) : ''; });
+}
+$('#actualCard').addEventListener('input', e => {
+  const k = e.target.dataset.actual; if (!k) return;
+  ev.actual = ev.actual || { people: 0, attended: 0, income: 0, cost: 0, byCat: null };
+  ev.actual[k] = Math.max(0, parseNum(e.target.value));
+  if (!normActual(ev.actual) ) ev.actual = null;
+  renderActuals(model(state)); save();
+});
+$('#actualCard').addEventListener('focusout', e => { const t = e.target; if (t.dataset.actual && t.value.trim()) t.value = fmt(parseNum(t.value)); });
+$('#csvInput').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  const msg = $('#actualMsg'); msg.className = 'msg';
+  try {
+    const rows = parseCSV((await file.text()).replace(/^﻿/, '')), C = CONFIG.csvColumns;
+    const find = (h, names) => { for (const n of names){ const i = h.indexOf(n); if (i !== -1) return i; } return -1; };
+    let hi = -1, ci = -1, fi = -1, ai = -1, si = -1;
+    for (let i = 0; i < Math.min(rows.length, 5); i++){
+      const h = rows[i].map(x => x.trim()), c = find(h, C.category), a = find(h, C.amount);
+      if (c !== -1 && a !== -1){ hi = i; ci = c; ai = a; fi = find(h, C.categoryFix); si = find(h, C.status); break; }
+    }
+    if (hi < 0) throw new Error(`「${C.category[0]}」と「${C.amount[0]}」の見出しが見つかりませんでした。会計ブックの「購入品リスト」シートを開き、［ファイル］→［ダウンロード］→［カンマ区切り形式（.csv）］で保存したファイルを読み込んでください。`);
+    const byCat = {}; let total = 0, count = 0, needCheck = 0, unread = 0;
+    rows.slice(hi + 1).forEach(r => {
+      if (!r.some(x => x.trim())) return;
+      const cat = (fi >= 0 && (r[fi] || '').trim()) || (r[ci] || '').trim() || '（費目なし）', raw = (r[ai] || '').trim();
+      if (!/\d/.test(raw.replace(/[０-９]/g, '0'))){ unread++; return; }
+      const amt = parseNum(raw); byCat[cat] = (byCat[cat] || 0) + amt; total += amt; count++;
+      if (si >= 0 && (r[si] || '').includes(C.needCheckWord)) needCheck++;
+    });
+    ev.actual = { ...(ev.actual || { people: 0, attended: 0, income: 0 }), byCat, cost: total, fileName: file.name, count, needCheck, unread };
+    msg.textContent = `${count}件を読み込みました。支出の合計にも入れました。` + (unread ? `金額が読めない行が${unread}件ありました（合計には入っていません）。` : '');
+    fillActual(); changed();
+  } catch (err){ msg.className = 'msg err'; msg.textContent = err.message || '読み込めませんでした。CSVファイルか確かめてください。'; }
+});
+$('#clearActual').addEventListener('click', async () => {
+  if (!ev.actual) return;
+  if (!await ask('このイベントの実際の数字（読み込んだCSVと、手で入れた合計）を消します。よろしいですか？', '消す')) return;
+  ev.actual = null; fillActual(); $('#actualMsg').textContent = '実際の数字を消しました。'; changed();
+});
+function renderActuals(m){
+  const box = $('#actualBox'), A = ev.actual;
+  if (!A?.byCat){ box.innerHTML = ''; return; }
+  const plan = planByCat(state);
+  const names = [...new Set([...Object.keys(plan), ...Object.keys(A.byCat)])].filter(n => (plan[n] || 0) > 0 || (A.byCat[n] || 0) > 0);
+  const diff = d => d === 0 ? '同じ' : d > 0 ? `<span class="pl minus">▲ ${yen(d)} 多い</span>` : `<span class="pl plus">▼ ${yen(-d)} 少ない</span>`;
+  const planTotal = Object.values(plan).reduce((t, v) => t + v, 0), act = Object.values(A.byCat).reduce((t, v) => t + v, 0);
+  box.innerHTML = `<h3 style="font-size:14px;margin:4px 0">予算と実際（費目ごと）</h3><table class="compare"><thead><tr><th scope="col">費目</th><th scope="col">予算</th><th scope="col">実際</th><th scope="col">差</th></tr></thead><tbody>
+    ${names.map(n => `<tr><th scope="row">${esc(n)}</th><td>${plan[n] ? yen(plan[n]) : '—'}</td><td>${A.byCat[n] ? yen(A.byCat[n]) : '—'}</td><td>${diff((A.byCat[n] || 0) - (plan[n] || 0))}</td></tr>`).join('')}
+    <tr><th scope="row">合計（予備費・手数料を除く）</th><td>${yen(planTotal)}</td><td>${yen(act)}</td><td>${diff(act - planTotal)}</td></tr></tbody></table>
+    ${A.fileName ? `<p class="sub" style="margin-top:6px">${esc(A.fileName)}（${A.count}件）${A.needCheck ? `／「${esc(CONFIG.csvColumns.needCheckWord)}」が${A.needCheck}件` : ''}</p>` : ''}`;
+}
+
+/* =====================================================================
+   まとめて描く
+   ===================================================================== */
+let raf = null;
+function changed(force){
+  if (!state) return;
+  if (!playDirty || force) syncPlay();
+  cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(() => { renderAll(); save(); });
+}
+function renderAll(){
+  if (!state) return;
+  const m = model(state), p = state.people;
+  renderKpis(m);
+  // 予算を作る
+  $('#sum-fixed').textContent = yen(m.F); $('#sum-per').textContent = yen(m.v); $('#sum-inc').textContent = yen(m.S + m.vRev);
+  $('#peopleWarn').textContent = p.low && p.mid && p.high && !(p.low <= p.mid && p.mid <= p.high) ? '少なめ ≦ 予想 ≦ 多め になるように入れると、結果が読みやすくなります' : '';
+  renderCap(m); renderCopyBox(); renderCatList();
+  // 赤字にならないか見る
+  renderVerdict(m); renderHero(m); renderScen(m); renderBE(m); renderMax(m); renderCheckChart(m);
+  $('#priceTable').innerHTML = priceTable(m, state);
+  $('#breakdown').innerHTML = breakdownHTML(m, state);
+  // 調整を考える
+  renderSliders(); renderPlay(m); renderFix(m); renderSens(m);
+  // 比べる・まとめる
+  renderBudget(m); renderPlans(); renderCompare(m); renderActuals(m);
+}
+
+/* =====================================================================
+   提案書（収支の見込み）
+   ===================================================================== */
+function openPrint(){
+  const m = model(state), s = state, ppl = s.people, mid = ppl.mid;
+  const mp = mid ? m.minPrice(mid) : null, be = s.price ? m.breakEven(s.price) : null;
+  const x = mid ? m.at(s.price, mid) : null;
+  const scen = [['少なめ', ppl.low], ['予想', mid], ['多め', ppl.high]].filter(c => c[1] > 0);
+  const { parts, total } = costParts(m, s);
+  const inc = [];
+  if (x) inc.push([`参加費（${yen(s.price)}×${x.payers}人）`, x.payers * s.price]);
+  if (m.vRev) inc.push([`見学料（${yen(s.visitors.price)}×${s.visitors.count}人）`, m.vRev]);
+  s.incomes.filter(f => f.amount > 0).forEach(f => inc.push([f.name || '収入', f.amount]));
+  const d = new Date();
+  $('#printView').innerHTML = `<div class="pv">
+    <div class="pv-actions"><button type="button" class="btn btn-pri" id="pvPrint">印刷する・PDFにする</button><button type="button" class="btn" id="pvClose">閉じる</button></div>
+    <div class="pv-head"><div><small>収支の見込み</small><h1>${esc(evName(ev))}</h1></div><small>作成 ${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日<br>参加費・収支シミュレーター（TSUKINO LAB）</small></div>
+    <div class="pv-kpi">
+      <div><span>参加費</span><b>${s.price ? yen(s.price) : '—'}</b></div>
+      <div><span>赤字にならない参加費</span><b>${mp === null ? '—' : yen(mp) + '〜'}</b></div>
+      <div><span>黒字になる人数</span><b>${be === null ? '—' : '申込' + be + '人〜'}</b></div>
+      <div><span>予想の収支${mid ? `（${mid}人）` : ''}</span><b>${x ? plText(x.profit) : '—'}</b></div>
+    </div>
+    <h2>人数と収支</h2><div class="fig" id="pvChart"></div>
+    ${scen.length && s.price ? `<h2>人数のパターン</h2><div class="scroll"><table class="compare"><thead><tr><th scope="col">パターン</th><th scope="col">申込</th><th scope="col">当日（欠席${s.absentRate}%）</th><th scope="col">収支</th></tr></thead><tbody>
+      ${scen.map(([l, n]) => { const y = m.at(s.price, n); return `<tr><th scope="row">${l}</th><td>${n}人</td><td>約${y.att}人</td><td>${pl(y.profit)}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
+    <h2>参加費ごとの収支</h2><div class="scroll">${priceTable(m, s)}</div>
+    <div class="two">
+      <div><h2>かかるお金（予想の人数）</h2><table><tbody>${parts.map(p => `<tr><th scope="row" style="font-weight:500">${esc(p.name)}</th><td>${yen(p.amount)}</td></tr>`).join('')}<tr><th scope="row">合計</th><td><b>${yen(total)}</b></td></tr></tbody></table></div>
+      <div><h2>入ってくるお金（予想の人数）</h2><table><tbody>${inc.map(r => `<tr><th scope="row" style="font-weight:500">${esc(r[0])}</th><td>${yen(r[1])}</td></tr>`).join('')}<tr><th scope="row">合計</th><td><b>${yen(inc.reduce((t, r) => t + r[1], 0))}</b></td></tr></tbody></table></div>
+    </div>
+    ${ev.plans.length ? `<h2>案の比べ</h2><div class="scroll">${plansTable().replace(/<tr data-actions>[\s\S]*?<\/tr>/, '')}</div>` : ''}
+    <p class="note">前提：当日の欠席${s.absentRate}%、予備費${s.reserveRate}%、決済手数料${s.feeRate}%、欠席した人の参加費は${s.absentPays ? 'もらえる' : 'もらえない'}。入れた数字から計算した目安です。</p>
+  </div>`;
+  document.body.classList.add('printing'); window.scrollTo(0, 0);
+  const pc = $('#pvChart');
+  drawInto(pc, { s, price: s.price, F: m.F, xMax: xMaxFor(be || 0), id: 'pv', marks: [{ n: ppl.low, label: '少なめ' }, { n: mid, label: '予想' }, { n: ppl.high, label: '多め' }] });
+  $('#pvPrint').addEventListener('click', () => { try { window.print(); } catch (e) { toast('この画面では印刷できません。公開したページで開いてください'); } });
+  $('#pvClose').addEventListener('click', () => { document.body.classList.remove('printing'); $('#printView').innerHTML = ''; $('#openPrint').focus(); });
+  $('#pvPrint').focus();
+}
+$('#openPrint').addEventListener('click', openPrint);
+
+/* =====================================================================
+   確認・お知らせ
+   ===================================================================== */
+function ask(message, yesLabel){
+  const box = $('#askBox');
+  $('#askText').textContent = message; $('#askYes').textContent = yesLabel || 'はい';
+  return new Promise(resolve => {
+    const done = v => { $('#askYes').onclick = $('#askNo').onclick = box.oncancel = null; if (box.close) box.close(); else box.removeAttribute('open'); resolve(v); };
+    $('#askYes').onclick = () => done(true); $('#askNo').onclick = () => done(false);
+    box.oncancel = e => { e.preventDefault(); done(false); };
+    if (box.showModal) box.showModal(); else box.setAttribute('open', '');
+    $('#askNo').focus();
+  });
+}
+let toastTimer;
+function toast(text){
+  let t = $('#toast');
+  if (!t){ t = document.createElement('div'); t.id = 't'; t.setAttribute('role', 'status'); t.id = 'toast';
+    t.style.cssText = 'position:fixed;left:50%;bottom:92px;transform:translateX(-50%);max-width:min(560px,calc(100% - 28px));background:var(--pri);color:var(--pri-ink);padding:12px 16px;border-radius:14px;font-size:14px;z-index:30;box-shadow:0 8px 24px rgba(15,20,36,.2);transition:opacity .25s;opacity:0';
+    document.body.appendChild(t); }
+  t.textContent = text; requestAnimationFrame(() => { t.style.opacity = '1'; });
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.opacity = '0'; }, 3200);
+}
+
+
+
+/* =====================================================================
+   ファイルで引き継ぐ・すべて消す・サンプル
+   ===================================================================== */
+const pack = () => ({ app: 'tsukinolab-fee-simulator', version: 4, exportedAt: new Date().toISOString(), events: store.events, savedAt: store.savedAt });
+const hasInput = () => store.events.length > 0;
+$('#exportJson').addEventListener('click', () => {
+  try {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(pack(), null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = `収支シミュレーター_${today().replace(/\//g, '')}.json`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    $('#dataMsg').textContent = 'ファイルに書き出しました。';
+  } catch (e){ $('#dataMsg').textContent = 'この画面では書き出せませんでした。'; }
+});
+function applyPack(data){
+  if (!data || (!data.events && !data.current && !data.fixed)) throw new Error('このツールで書き出したファイルではないようです。');
+  const st = data.events ? { events: data.events } : data.current ? data : { current: data };
+  store = { ...normalizeStore(st), seenGuide: true, tab: store.tab };
+  showList();
+}
+$('#jsonInput').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  const msg = $('#dataMsg'); msg.className = 'msg';
+  try {
+    const data = JSON.parse(await file.text());
+    if (!await ask('ファイルの内容で、いまのイベントの一覧をすべて置きかえます。よろしいですか？', '置きかえる')) return;
+    applyPack(data); msg.textContent = '読み込みました。';
+  } catch (err){ msg.className = 'msg err'; msg.textContent = err.message && !/JSON/.test(err.message) ? err.message : '読み込めませんでした。書き出したファイル（.json）か確かめてください。'; }
+});
+$('#resetAll').addEventListener('click', async () => {
+  if (!await ask('すべてのイベント（予算・案・実際の数字）を消します。元に戻せません。よろしいですか？', 'すべて消す')) return;
+  store = normalizeStore({ seenGuide: true }); showList();
+  $('#dataMsg').textContent = 'すべて消しました。';
+});
+function loadSample(){
+  const past = makeEvent({ ...CONFIG.sample, eventName: CONFIG.samplePast.name, budgetCap: 0 }, { actual: CONFIG.samplePast.actual, createdAt: new Date(Date.now() - 86400000).toISOString() });
+  const cur = makeEvent(CONFIG.sample);
+  store.events.push(past, cur);
+  openEvent(cur.id, 'check');
+  toast('サンプルのイベントを2つ作りました（前のイベントと、今回）');
+}
+const guide = $('#guide');
+const openGuide = () => { if (guide.showModal) guide.showModal(); else guide.setAttribute('open', ''); };
+const closeGuide = () => { if (guide.close) guide.close(); else guide.removeAttribute('open'); store.seenGuide = true; save(); };
+$$('[data-help]').forEach(b => b.addEventListener('click', openGuide));
+$('#guideClose').addEventListener('click', () => { closeGuide(); if (!store.events.length) openNewBox(); });
+$('#guideSample').addEventListener('click', () => { closeGuide(); loadSample(); });
+guide.addEventListener('cancel', () => { store.seenGuide = true; save(); });
+
+/* 明るい／暗い表示（ふだんは端末の設定に合わせる） */
+function applyTheme(t){ if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
+let theme = ''; try { theme = localStorage.getItem(CONFIG.storageKey + '-theme') || ''; } catch (e) { /* なし */ }
+applyTheme(theme);
+$$('[data-theme-btn]').forEach(b => b.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  theme = dark ? 'light' : 'dark'; applyTheme(theme);
+  try { localStorage.setItem(CONFIG.storageKey + '-theme', theme); } catch (e) { /* なし */ }
+  drawCharts();
+}));
+
+/* =====================================================================
+   Googleドライブに保存（CONFIG.googleClientId を入れたときだけ）
+   ・保存先は「アプリ専用の見えないフォルダ」。ほかのファイルは見ません
+   ===================================================================== */
+const Drive = (() => {
+  const on = !!CONFIG.googleClientId;
+  let token = null, fileId = null, timer = null, client = null, busy = false;
+  const setChip = (s, t) => { $$('[data-save-chip]').forEach(c => { c.dataset.s = s; c.querySelector('[data-save-text]').textContent = t; }); };
+  const hhmm = () => { const d = new Date(); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  function renderRow(){
+    const row = $('#googleRow');
+    if (!on){ row.innerHTML = ''; $('#dataSub').textContent = '入れた内容は、この端末に自動で保存されます。別の端末に移すときは、ファイルで書き出してください'; return; }
+    row.innerHTML = token
+      ? `<button type="button" class="btn" id="gSaveNow">いまGoogleに保存</button><button type="button" class="btn" id="gOut">Googleとのつながりを切る</button>`
+      : `<button type="button" class="btn btn-pri" id="gIn">Googleでログインして保存</button>`;
+    $('#dataSub').textContent = token ? 'Googleドライブに自動で保存しています。別の端末でも、同じGoogleでログインすると続きが開けます' : 'Googleでログインすると、別の端末でも続きが開けます。ログインしなくても、この端末には保存されます';
+  }
+  function loadLib(){
+    return new Promise((res, rej) => {
+      if (window.google?.accounts?.oauth2) return res();
+      const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+      s.onload = res; s.onerror = () => rej(new Error('Googleにつながりませんでした')); document.head.appendChild(s);
+    });
+  }
+  async function api(url, opt = {}){
+    const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + token, ...(opt.headers || {}) } });
+    if (r.status === 401){ token = null; renderRow(); setChip('err', 'もう一度ログイン'); throw new Error('ログインが切れました'); }
+    if (!r.ok) throw new Error('Googleドライブで問題が起きました（' + r.status + '）');
+    return r;
+  }
+  async function findFile(){
+    const q = encodeURIComponent(`name='${CONFIG.driveFileName}'`);
+    const r = await api(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,modifiedTime)`);
+    const j = await r.json(); return j.files && j.files[0] || null;
+  }
+  async function pull(){
+    const f = await findFile(); if (!f){ await push(); return; }
+    fileId = f.id;
+    const data = await (await api(`https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`)).json();
+    const remoteAt = data.savedAt || f.modifiedTime || '';
+    if ((data.events || data.current) && remoteAt && (!store.savedAt || remoteAt > store.savedAt) && hasInput()){
+      if (await ask('Googleに、この端末より新しいデータがあります。Googleのデータを開きますか？（「やめる」で、この端末のデータをGoogleに保存します）', 'Googleのデータを開く')) applyPack(data);
+      else await push();
+    } else if ((data.events || data.current) && !hasInput()) applyPack(data);
+    else await push();
+  }
+  async function push(){
+    if (!token || busy) return; busy = true; setChip('local', '保存中…');
+    try {
+      const body = JSON.stringify({ ...pack(), savedAt: store.savedAt || new Date().toISOString() });
+      if (fileId){
+        await api(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+      } else {
+        const meta = { name: CONFIG.driveFileName, parents: ['appDataFolder'] }, b = 'b' + uid();
+        const multi = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`;
+        const r = await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body: multi });
+        fileId = (await r.json()).id;
+      }
+      setChip('ok', `Googleに保存済み ${hhmm()}`);
+    } catch (e){ if (token) setChip('err', '保存できませんでした'); $('#dataMsg').textContent = e.message; }
+    finally { busy = false; }
+  }
+  async function login(){
+    try {
+      await loadLib();
+      client = client || google.accounts.oauth2.initTokenClient({ client_id: CONFIG.googleClientId, scope: 'https://www.googleapis.com/auth/drive.appdata',
+        callback: async r => { if (r.error){ setChip('err', 'ログインできませんでした'); return; } token = r.access_token; renderRow(); try { localStorage.setItem(CONFIG.storageKey + '-google', '1'); } catch (e) { /* なし */ } await pull(); } });
+      client.requestAccessToken({ prompt: '' });
+    } catch (e){ setChip('err', 'Googleにつながりません'); $('#dataMsg').textContent = e.message; }
+  }
+  function logout(){
+    if (token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(token, () => {});
+    token = null; fileId = null; renderRow(); setChip('local', 'この端末に保存');
+    try { localStorage.removeItem(CONFIG.storageKey + '-google'); } catch (e) { /* なし */ }
+  }
+  $('#googleRow').addEventListener('click', e => {
+    if (e.target.id === 'gIn') login(); if (e.target.id === 'gOut') logout(); if (e.target.id === 'gSaveNow') push();
+  });
+  $$('[data-save-chip]').forEach(chip => chip.addEventListener('click', () => { if (on && !token) login(); else toast(on ? 'Googleドライブに自動で保存しています' : 'この端末に自動で保存しています。イベントの一覧の下の「保存と引き継ぎ」から、ファイルで書き出せます'); }));
+  renderRow();
+  if (!on) setChip('local', 'この端末に保存');
+  return { queue(){ if (!token) return; clearTimeout(timer); timer = setTimeout(push, 2000); } };
+})();
+
+
+/* =====================================================================
+   はじめに
+   ===================================================================== */
+if (store.curId && store.events.find(e => e.id === store.curId)) openEvent(store.curId, store.tab);
+else showList();
+if (!store.seenGuide && !store.events.length) openGuide();
+}
+</script>
+</body>
+</html>
